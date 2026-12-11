@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/hex"
 	"testing"
+	"time"
 )
 
 func TestPackets(t *testing.T) {
@@ -34,5 +35,17 @@ func TestAxes(t *testing.T) {
 	p := AxesPacket(.5, .5)
 	if p[1] == 0x9b || p[2] == 0x9b || p[6] != p[1]^p[2]^p[3]^p[4]^p[5] {
 		t.Fatal(p)
+	}
+}
+
+func TestVideoOnlyCannotArm(t *testing.T) {
+	c := New()
+	c.running = true
+	c.videoOnly = true
+	c.stats.LastFrame = time.Now()
+	c.Arm(true)
+	c.DriveAxes(1, 1)
+	if c.stats.Armed || c.throttle != 0 {
+		t.Fatal("video-only accepted control")
 	}
 }

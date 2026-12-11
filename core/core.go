@@ -131,6 +131,7 @@ type Client struct {
 	cancel             context.CancelFunc
 	done               chan struct{}
 	running            bool
+	videoOnly          bool
 }
 
 func New() *Client { return &Client{} }
@@ -142,7 +143,7 @@ func (c *Client) Snapshot() ([]byte, Stats) {
 func (c *Client) Arm(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stats.Armed = on && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
+	c.stats.Armed = on && !c.videoOnly && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
 	c.direction = "neutral"
 	c.analog = false
 	c.steering, c.throttle = 0, 0
@@ -174,7 +175,9 @@ func (c *Client) DriveAxes(steering, throttle float64) {
 		c.deadline = time.Now().Add(250 * time.Millisecond)
 	}
 }
-func (c *Client) Start(host, source string) error {
+func (c *Client) Start(host, source string) error          { return c.start(host, source, false) }
+func (c *Client) StartVideoOnly(host, source string) error { return c.start(host, source, true) }
+func (c *Client) start(host, source string, videoOnly bool) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running {
@@ -195,13 +198,19 @@ func (c *Client) Start(host, source string) error {
 		}
 		return net.DialUDP("udp4", local, r)
 	}
-	ctrl, e := dial(7080)
-	if e != nil {
-		return e
+	var ctrl *net.UDPConn
+	if !videoOnly {
+		var e error
+		ctrl, e = dial(7080)
+		if e != nil {
+			return e
+		}
 	}
 	video, e := dial(7070)
 	if e != nil {
-		ctrl.Close()
+		if ctrl != nil {
+			ctrl.Close()
+		}
 		return e
 	}
 	video.SetReadBuffer(4 * 1024 * 1024)
@@ -209,6 +218,7 @@ func (c *Client) Start(host, source string) error {
 	c.cancel = cancel
 	c.done = make(chan struct{})
 	c.running = true
+	c.videoOnly = videoOnly
 	c.stats = Stats{}
 	c.frame = nil
 	c.direction = "neutral"
@@ -229,55 +239,64 @@ func (c *Client) Stop() {
 func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan struct{}) {
 	defer close(done)
 	defer func() { c.mu.Lock(); c.running = false; c.stats.Armed = false; c.mu.Unlock() }()
-	defer ctrl.Close()
+	if ctrl != nil {
+		defer ctrl.Close()
+	}
 	defer video.Close()
 	defer video.Write([]byte{0x20, 0x37})
 	defer func() {
+		if ctrl == nil {
+			return
+		}
 		for i := 0; i < 5; i++ {
 			ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 			ctrl.Write(Packet("neutral"))
 			time.Sleep(70 * time.Millisecond)
 		}
 	}()
-	for _, s := range initPackets {
-		p, _ := hex.DecodeString(s)
-		ctrl.Write(p)
-		time.Sleep(50 * time.Millisecond)
+	if ctrl != nil {
+		for _, s := range initPackets {
+			p, _ := hex.DecodeString(s)
+			ctrl.Write(p)
+			time.Sleep(50 * time.Millisecond)
+		}
 	}
 	video.Write([]byte{0x20, 0x36, 1})
 	var wg sync.WaitGroup
-	wg.Add(1)
-	go func() {
-		defer wg.Done()
-		t := time.NewTicker(70 * time.Millisecond)
-		defer t.Stop()
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-t.C:
-				c.mu.Lock()
-				d := c.direction
-				packet := Packet(d)
-				if c.analog {
-					packet = AxesPacket(c.steering, c.throttle)
-				}
-				if !c.stats.Armed || time.Now().After(c.deadline) || time.Since(c.stats.LastFrame) > 500*time.Millisecond {
-					packet = Packet("neutral")
-					if time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+	if ctrl != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.NewTicker(70 * time.Millisecond)
+			defer t.Stop()
+			for {
+				select {
+				case <-ctx.Done():
+					return
+				case <-t.C:
+					c.mu.Lock()
+					d := c.direction
+					packet := Packet(d)
+					if c.analog {
+						packet = AxesPacket(c.steering, c.throttle)
+					}
+					if !c.stats.Armed || time.Now().After(c.deadline) || time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+						packet = Packet("neutral")
+						if time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+							c.stats.Armed = false
+						}
+					}
+					ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+					_, e := ctrl.Write(packet)
+					if e != nil {
+						c.stats.Error = e.Error()
 						c.stats.Armed = false
 					}
+					c.mu.Unlock()
 				}
-				ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
-				_, e := ctrl.Write(packet)
-				if e != nil {
-					c.stats.Error = e.Error()
-					c.stats.Armed = false
-				}
-				c.mu.Unlock()
 			}
-		}
-	}()
+		}()
+	}
 	defer wg.Wait()
 	a := Assembler{}
 	buf := make([]byte, 65535)

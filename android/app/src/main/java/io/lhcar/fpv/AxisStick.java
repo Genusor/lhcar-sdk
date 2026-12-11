@@ -17,8 +17,8 @@ public final class AxisStick extends View {
  public void reset(){pointer=-1; update(0);}
  private void update(float v){value=Math.max(-1,Math.min(1,v)); float a=Math.abs(value); listener.change(a<=.08f?0:Math.copySign((a-.08f)/.92f,value)); invalidate();}
  @Override protected void onDraw(Canvas c){super.onDraw(c);float x=getWidth()/2f,y=getHeight()/2f,r=Math.min(x,y)*.85f;
-  paint.setColor(0xff293344);c.drawCircle(x,y,r,paint);paint.setColor(0xff64748b);c.drawLine(horizontal?x-r:x,horizontal?y:y-r,horizontal?x+r:x,horizontal?y:y+r,paint);
-  paint.setColor(0xff60a5fa);c.drawCircle(x+(horizontal?value*r*.72f:0),y+(horizontal?0:-value*r*.72f),r*.25f,paint);
+  paint.setColor(0x66293344);c.drawCircle(x,y,r,paint);paint.setColor(0x9964748b);c.drawLine(horizontal?x-r:x,horizontal?y:y-r,horizontal?x+r:x,horizontal?y:y+r,paint);
+  paint.setColor(0xaa60a5fa);c.drawCircle(x+(horizontal?value*r*.72f:0),y+(horizontal?0:-value*r*.72f),r*.25f,paint);
  }
  @Override public boolean onTouchEvent(android.view.MotionEvent e){int action=e.getActionMasked(),i=e.getActionIndex();
   if(action==MotionEvent.ACTION_CANCEL){reset();return true;}
