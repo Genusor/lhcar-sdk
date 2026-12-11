@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"math"
 	"net"
 	"sync"
 	"time"
@@ -25,6 +26,30 @@ func Packet(direction string) []byte {
 	case "right":
 		p[1] = 0xe0
 	}
+	for _, b := range p[1:6] {
+		p[6] ^= b
+	}
+	return p
+}
+
+// AxesPacket maps normalized axes to the observed wire endpoints.
+// Intermediate values and simultaneous axes are experimental on hardware.
+func AxesPacket(steering, throttle float64) []byte {
+	p := Packet("neutral")
+	axis := func(v float64, low, high int) byte {
+		if math.IsNaN(v) || math.IsInf(v, 0) {
+			v = 0
+		}
+		v = math.Max(-1, math.Min(1, v))
+		span := float64(high - 128)
+		if v < 0 {
+			span = float64(128 - low)
+		}
+		return byte(math.Round(128+v*span)) ^ 0x1b
+	}
+	p[1] = axis(steering, 0x08, 0xfb)
+	p[2] = axis(throttle, 0x49, 0xf9)
+	p[6] = 0
 	for _, b := range p[1:6] {
 		p[6] ^= b
 	}
@@ -96,14 +121,16 @@ type Stats struct {
 	Armed                           bool
 }
 type Client struct {
-	mu        sync.Mutex
-	frame     []byte
-	stats     Stats
-	direction string
-	deadline  time.Time
-	cancel    context.CancelFunc
-	done      chan struct{}
-	running   bool
+	mu                 sync.Mutex
+	frame              []byte
+	stats              Stats
+	direction          string
+	steering, throttle float64
+	analog             bool
+	deadline           time.Time
+	cancel             context.CancelFunc
+	done               chan struct{}
+	running            bool
 }
 
 func New() *Client { return &Client{} }
@@ -117,6 +144,8 @@ func (c *Client) Arm(on bool) {
 	defer c.mu.Unlock()
 	c.stats.Armed = on && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
 	c.direction = "neutral"
+	c.analog = false
+	c.steering, c.throttle = 0, 0
 	c.deadline = time.Time{}
 }
 func (c *Client) Drive(d string) {
@@ -129,6 +158,19 @@ func (c *Client) Drive(d string) {
 	}
 	if c.stats.Armed {
 		c.direction = d
+		c.analog = false
+		c.deadline = time.Now().Add(250 * time.Millisecond)
+	}
+}
+
+// DriveAxes refreshes the same watchdog as Drive. Values are in [-1,1].
+func (c *Client) DriveAxes(steering, throttle float64) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stats.Armed {
+		c.analog = true
+		c.steering = steering
+		c.throttle = throttle
 		c.deadline = time.Now().Add(250 * time.Millisecond)
 	}
 }
@@ -170,6 +212,8 @@ func (c *Client) Start(host, source string) error {
 	c.stats = Stats{}
 	c.frame = nil
 	c.direction = "neutral"
+	c.analog = false
+	c.steering, c.throttle = 0, 0
 	go c.run(ctx, ctrl, video, c.done)
 	return nil
 }
@@ -214,14 +258,18 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 			case <-t.C:
 				c.mu.Lock()
 				d := c.direction
+				packet := Packet(d)
+				if c.analog {
+					packet = AxesPacket(c.steering, c.throttle)
+				}
 				if !c.stats.Armed || time.Now().After(c.deadline) || time.Since(c.stats.LastFrame) > 500*time.Millisecond {
-					d = "neutral"
+					packet = Packet("neutral")
 					if time.Since(c.stats.LastFrame) > 500*time.Millisecond {
 						c.stats.Armed = false
 					}
 				}
 				ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
-				_, e := ctrl.Write(Packet(d))
+				_, e := ctrl.Write(packet)
 				if e != nil {
 					c.stats.Error = e.Error()
 					c.stats.Armed = false

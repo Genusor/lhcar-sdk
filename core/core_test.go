@@ -21,3 +21,18 @@ func TestAssembler(t *testing.T) {
 		t.Fatal("decode")
 	}
 }
+
+func TestAxes(t *testing.T) {
+	for _, v := range []struct {
+		x, y float64
+		d    string
+	}{{0, 0, "neutral"}, {-1, 0, "left"}, {1, 0, "right"}, {0, 1, "forward"}, {0, -1, "backward"}} {
+		if !bytes.Equal(AxesPacket(v.x, v.y), Packet(v.d)) {
+			t.Fatal(v)
+		}
+	}
+	p := AxesPacket(.5, .5)
+	if p[1] == 0x9b || p[2] == 0x9b || p[6] != p[1]^p[2]^p[3]^p[4]^p[5] {
+		t.Fatal(p)
+	}
+}

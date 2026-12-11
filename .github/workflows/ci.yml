@@ -28,6 +28,7 @@ jobs:
           go install golang.org/x/mobile/cmd/gobind@latest
           gomobile init
           go get golang.org/x/mobile/bind@latest
+          mkdir -p android/app/libs
           gomobile bind -target=android -androidapi=23 -o android/app/libs/lhcar.aar ./mobile
       - run: gradle -p android assembleDebug
       - uses: actions/upload-artifact@v4

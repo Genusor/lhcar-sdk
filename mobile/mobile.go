@@ -19,3 +19,5 @@ func (s *Session) StatsJSON() string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func (s *Session) DriveAxes(steering, throttle float64) { s.c.DriveAxes(steering, throttle) }
