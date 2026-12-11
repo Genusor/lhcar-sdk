@@ -149,6 +149,7 @@ func (c *Client) Arm(on bool) {
 	c.steering, c.throttle = 0, 0
 	c.deadline = time.Time{}
 	if c.stats.Armed {
+		c.stats.Error = ""
 		c.deadline = time.Now().Add(250 * time.Millisecond)
 	}
 }
@@ -285,7 +286,7 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 					}
 					if !c.stats.Armed || time.Now().After(c.deadline) || time.Since(c.stats.LastFrame) > 500*time.Millisecond {
 						packet = Packet("neutral")
-						if time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+						if c.stats.Armed && time.Since(c.stats.LastFrame) > 500*time.Millisecond {
 							c.stats.Armed = false
 							c.stats.Error = "Video watchdog: frame timeout"
 						}
@@ -330,7 +331,6 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 			c.frame = f
 			c.stats.Frames++
 			c.stats.LastFrame = time.Now()
-			c.stats.Error = ""
 		}
 		c.mu.Unlock()
 	}

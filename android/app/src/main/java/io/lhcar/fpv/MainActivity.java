@@ -1,6 +1,7 @@
 package io.lhcar.fpv;
 
 import android.app.Activity;
+import android.util.Log;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -46,7 +47,12 @@ public class MainActivity extends Activity {
  private float axis(float v){float a=Math.abs(v);return a<=.08f?0:Math.copySign(Math.min(1,(a-.08f)/.92f),v);}
  @Override public boolean onGenericMotionEvent(MotionEvent e){if(mode==2&&(e.getSource()&InputDevice.SOURCE_JOYSTICK)==InputDevice.SOURCE_JOYSTICK&&e.getAction()==MotionEvent.ACTION_MOVE){if(gamepadId!=-1&&gamepadId!=e.getDeviceId())return true;gamepadId=e.getDeviceId();gamepadEvent=android.os.SystemClock.elapsedRealtime();steering=armed?axis(e.getAxisValue(MotionEvent.AXIS_X)):0;throttle=armed?axis(-e.getAxisValue(MotionEvent.AXIS_Y)):0;return true;}return super.onGenericMotionEvent(e);}
  @Override public boolean onKeyDown(int key,KeyEvent e){if(mode==2&&key==KeyEvent.KEYCODE_BUTTON_B){disarm();return true;}return super.onKeyDown(key,e);}
- @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus)immersive();else disarm();}
+ @Override public void onWindowFocusChanged(boolean focus){super.onWindowFocusChanged(focus);if(focus){
+        immersive();
+    }else{
+        Log.w("LHCar", "SAFE: window focus lost");
+        disarm();
+    }}
 
  private static float ramp(float old,float target){if(target==0 || old*target<0)return 0;return old+Math.max(-.14f,Math.min(.14f,target-old));}
  private volatile boolean armed, active;
@@ -71,15 +77,33 @@ public class MainActivity extends Activity {
             s.arm(true);
             s.driveAxes(0,0);
             armed=true;
+            Log.i("LHCar", "ARM requested: "+s.statsJSON());
         });}});button(buttons,"STOP",this::disarm);button(buttons,"FPV",()->changeMode(1));button(buttons,tr("Pad","Геймпад"),()->changeMode(mode==2?0:2));button(buttons,"⚙",this::settings);button(buttons,"×",this::disconnect);
   controls=new LinearLayout(this);controls.setMotionEventSplittingEnabled(true);controls.setAlpha(prefs.getFloat("opacity",.75f));root.addView(controls,new FrameLayout.LayoutParams(-1,dp(150),Gravity.BOTTOM));
   steerStick=new AxisStick(this,true,v->steering=armed?v:0);gasStick=new AxisStick(this,false,v->throttle=armed?v:0);controls.addView(steerStick,new LinearLayout.LayoutParams(dp(150),-1));controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));controls.addView(gasStick,new LinearLayout.LayoutParams(dp(150),-1));
   exit=new Button(this);exit.setText("⛶");exit.setAlpha(.65f);exit.setOnClickListener(v->changeMode(0));root.addView(exit,new FrameLayout.LayoutParams(dp(56),dp(48),Gravity.TOP|Gravity.RIGHT));exit.setVisibility(View.GONE);setContentView(root);
-  worker.scheduleAtFixedRate(()->{try{Session s=session;if(s==null||!active||!armed){actualSteering=actualThrottle=0;return;}if(mode==1)return;if(mode==2&&(gamepadId<0||android.os.SystemClock.elapsedRealtime()-gamepadEvent>250)){disarm();return;}actualSteering=steering*steerMax;actualThrottle=rampGas(actualThrottle,gas(throttle));s.driveAxes(actualSteering,actualThrottle);}catch(Exception e){disarm();}},0,70,TimeUnit.MILLISECONDS);
-  worker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");if(!a){armed=false;steering=throttle=0;}Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null)bitmap=BitmapFactory.decodeByteArray(data,0,data.length);}final Bitmap frame=bitmap;ui.post(()->{if(session!=s||!active)return;if(frame!=null)image.setImageBitmap(frame);armButton.setEnabled(mode!=1&&!a&&n>0);status.setText("Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?"ARMED":"SAFE")+" | "+j.optString("Error",""));});}catch(Exception e){disarm();}},0,50,TimeUnit.MILLISECONDS);
+  worker.scheduleAtFixedRate(()->{try{Session s=session;if(s==null||!active||!armed){actualSteering=actualThrottle=0;return;}if(mode==1)return;if(mode==2&&(gamepadId<0||android.os.SystemClock.elapsedRealtime()-gamepadEvent>250)){disarm();return;}actualSteering=steering*steerMax;actualThrottle=rampGas(actualThrottle,gas(throttle));s.driveAxes(actualSteering,actualThrottle);}catch(Exception e){
+        Log.e("LHCar", "SAFE: worker exception", e);
+        disarm();
+    }},0,70,TimeUnit.MILLISECONDS);
+  worker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");if(!a){
+        if(armed){
+            Log.w("LHCar", "SAFE: Go SDK: "+json);
+        }
+        armed=false;
+        steering=throttle=0;
+    }Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null)bitmap=BitmapFactory.decodeByteArray(data,0,data.length);}final Bitmap frame=bitmap;ui.post(()->{if(session!=s||!active)return;if(frame!=null)image.setImageBitmap(frame);armButton.setEnabled(mode!=1&&!a&&n>0);status.setText("Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?"ARMED":"SAFE")+" | "+j.optString("Error",""));});}catch(Exception e){
+        Log.e("LHCar", "SAFE: worker exception", e);
+        disarm();
+    }},0,50,TimeUnit.MILLISECONDS);
  }
  private Button button(LinearLayout row,String title,Runnable r){Button b=new Button(this);b.setText(title);b.setOnClickListener(v->r.run());row.addView(b,new LinearLayout.LayoutParams(0,-2,1));return b;}
- private void disarm(){armed=false;steering=throttle=0;Session s=session;if(s!=null)s.arm(false);ui.post(()->{if(steerStick!=null)steerStick.reset();if(gasStick!=null)gasStick.reset();});}
+ private void disarm(){
+        if(armed){
+            Log.w("LHCar", "SAFE: Android disarm",
+                new Throwable("Disarm call stack"));
+        }
+        armed=false;steering=throttle=0;Session s=session;if(s!=null)s.arm(false);ui.post(()->{if(steerStick!=null)steerStick.reset();if(gasStick!=null)gasStick.reset();});}
  private void connect(){armButton.setEnabled(false);disarm();final int g=++generation;final int selectedMode=mode;worker.execute(()->{closeSession();if(!active||g!=generation)return;try{String source=null;Network selected=null;for(Network n:cm.getAllNetworks()){NetworkCapabilities c=cm.getNetworkCapabilities(n);LinkProperties p=cm.getLinkProperties(n);if(c==null||p==null||!c.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))continue;for(LinkAddress a:p.getLinkAddresses()){if(a.getAddress() instanceof Inet4Address && a.getAddress().getHostAddress().startsWith("192.168.18.")){selected=n;source=a.getAddress().getHostAddress();break;}}if(selected!=null)break;}if(selected==null)throw new Exception(tr("Car Wi-Fi not found","Wi-Fi машинки не найден"));if(!cm.bindProcessToNetwork(selected))throw new Exception("Network binding failed");bound=selected;Session s=Mobile.newSession();if(selectedMode==1)s.startVideoOnly("192.168.18.1",source);else s.start("192.168.18.1",source);if(!active||g!=generation){s.stop();closeSession();return;}frames=-1;session=s;}catch(Exception e){closeSession();ui.post(()->status.setText(e.toString()));}});}
  private void closeSession(){Session s=session;session=null;if(s!=null){s.arm(false);s.stop();}if(bound!=null){cm.bindProcessToNetwork(null);bound=null;}}
  private void disconnect(){++generation;disarm();worker.execute(this::closeSession);image.setImageDrawable(null);status.setText(tr("Disconnected","Отключено"));}
