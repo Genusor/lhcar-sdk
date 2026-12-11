@@ -1,0 +1,11 @@
+/lhcar
+*.aar
+*.apk
+*.pcap
+*.pcapng
+*.jks
+*.keystore
+.gradle/
+**/build/
+local.properties
+.idea/

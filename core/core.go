@@ -1,0 +1,266 @@
+package core
+
+import (
+	"bytes"
+	"context"
+	"encoding/binary"
+	"encoding/hex"
+	"fmt"
+	"net"
+	"sync"
+	"time"
+)
+
+var initPackets = []string{"00", "cc5a0105020107", "cc5a0205020104", "cc5a0305020105"}
+
+func Packet(direction string) []byte {
+	p := []byte{0x7d, 0x9b, 0x9b, 0x9b, 0x1b, 0x1b, 0, 0x82}
+	switch direction {
+	case "forward":
+		p[2] = 0xe2
+	case "backward":
+		p[2] = 0x52
+	case "left":
+		p[1] = 0x13
+	case "right":
+		p[1] = 0xe0
+	}
+	for _, b := range p[1:6] {
+		p[6] ^= b
+	}
+	return p
+}
+
+type Assembler struct {
+	id           byte
+	active, done bool
+	parts        map[int][]byte
+	last         int
+	Dropped      uint64
+}
+
+func (a *Assembler) Push(p []byte) []byte {
+	if len(p) < 4 || p[1] > 1 {
+		return nil
+	}
+	n := int(binary.LittleEndian.Uint16(p[2:4]))
+	if n < 1 || n > 1024 {
+		return nil
+	}
+	if !a.active || a.id != p[0] {
+		if a.active && !a.done {
+			a.Dropped++
+		}
+		a.active = true
+		a.id = p[0]
+		a.done = false
+		a.last = 0
+		a.parts = make(map[int][]byte)
+	}
+	if a.done {
+		return nil
+	}
+	q := bytes.Clone(p[4:])
+	if len(q) > 0 {
+		q[((3<<uint(p[2]%16))+27)%len(q)] ^= 27
+	}
+	a.parts[n] = q
+	if p[1] == 1 {
+		a.last = n
+	}
+	if a.last == 0 {
+		return nil
+	}
+	var out []byte
+	for i := 1; i <= a.last; i++ {
+		v, ok := a.parts[i]
+		if !ok {
+			return nil
+		}
+		out = append(out, v...)
+	}
+	a.done = true
+	a.parts = nil
+	end := bytes.LastIndex(out, []byte{255, 217})
+	if !bytes.HasPrefix(out, []byte{255, 216}) || end < 2 {
+		a.Dropped++
+		return nil
+	}
+	return out[:end+2]
+}
+
+type Stats struct {
+	Frames, Dropped, Packets, Bytes uint64
+	LastFrame                       time.Time
+	Error                           string
+	Armed                           bool
+}
+type Client struct {
+	mu        sync.Mutex
+	frame     []byte
+	stats     Stats
+	direction string
+	deadline  time.Time
+	cancel    context.CancelFunc
+	done      chan struct{}
+	running   bool
+}
+
+func New() *Client { return &Client{} }
+func (c *Client) Snapshot() ([]byte, Stats) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return bytes.Clone(c.frame), c.stats
+}
+func (c *Client) Arm(on bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stats.Armed = on && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
+	c.direction = "neutral"
+	c.deadline = time.Time{}
+}
+func (c *Client) Drive(d string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	switch d {
+	case "forward", "backward", "left", "right", "neutral":
+	default:
+		d = "neutral"
+	}
+	if c.stats.Armed {
+		c.direction = d
+		c.deadline = time.Now().Add(250 * time.Millisecond)
+	}
+}
+func (c *Client) Start(host, source string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running {
+		return fmt.Errorf("already running")
+	}
+	var local *net.UDPAddr
+	if source != "" {
+		ip := net.ParseIP(source)
+		if ip == nil {
+			return fmt.Errorf("invalid source IP")
+		}
+		local = &net.UDPAddr{IP: ip}
+	}
+	dial := func(port int) (*net.UDPConn, error) {
+		r, e := net.ResolveUDPAddr("udp4", net.JoinHostPort(host, fmt.Sprint(port)))
+		if e != nil {
+			return nil, e
+		}
+		return net.DialUDP("udp4", local, r)
+	}
+	ctrl, e := dial(7080)
+	if e != nil {
+		return e
+	}
+	video, e := dial(7070)
+	if e != nil {
+		ctrl.Close()
+		return e
+	}
+	video.SetReadBuffer(4 * 1024 * 1024)
+	ctx, cancel := context.WithCancel(context.Background())
+	c.cancel = cancel
+	c.done = make(chan struct{})
+	c.running = true
+	c.stats = Stats{}
+	c.frame = nil
+	c.direction = "neutral"
+	go c.run(ctx, ctrl, video, c.done)
+	return nil
+}
+func (c *Client) Stop() {
+	c.mu.Lock()
+	cancel, done := c.cancel, c.done
+	c.mu.Unlock()
+	if cancel != nil {
+		cancel()
+		<-done
+	}
+}
+func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan struct{}) {
+	defer close(done)
+	defer func() { c.mu.Lock(); c.running = false; c.stats.Armed = false; c.mu.Unlock() }()
+	defer ctrl.Close()
+	defer video.Close()
+	defer video.Write([]byte{0x20, 0x37})
+	defer func() {
+		for i := 0; i < 5; i++ {
+			ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+			ctrl.Write(Packet("neutral"))
+			time.Sleep(70 * time.Millisecond)
+		}
+	}()
+	for _, s := range initPackets {
+		p, _ := hex.DecodeString(s)
+		ctrl.Write(p)
+		time.Sleep(50 * time.Millisecond)
+	}
+	video.Write([]byte{0x20, 0x36, 1})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(70 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				c.mu.Lock()
+				d := c.direction
+				if !c.stats.Armed || time.Now().After(c.deadline) || time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+					d = "neutral"
+					if time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+						c.stats.Armed = false
+					}
+				}
+				ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
+				_, e := ctrl.Write(Packet(d))
+				if e != nil {
+					c.stats.Error = e.Error()
+					c.stats.Armed = false
+				}
+				c.mu.Unlock()
+			}
+		}
+	}()
+	defer wg.Wait()
+	a := Assembler{}
+	buf := make([]byte, 65535)
+	for ctx.Err() == nil {
+		video.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+		n, e := video.Read(buf)
+		if e != nil {
+			c.mu.Lock()
+			c.stats.Error = e.Error()
+			c.stats.Armed = false
+			c.mu.Unlock()
+			if ctx.Err() == nil {
+				video.Write([]byte{0x20, 0x36, 1})
+				select {
+				case <-ctx.Done():
+				case <-time.After(200 * time.Millisecond):
+				}
+			}
+			continue
+		}
+		f := a.Push(buf[:n])
+		c.mu.Lock()
+		c.stats.Packets++
+		c.stats.Bytes += uint64(n)
+		c.stats.Dropped = a.Dropped
+		if f != nil {
+			c.frame = f
+			c.stats.Frames++
+			c.stats.LastFrame = time.Now()
+			c.stats.Error = ""
+		}
+		c.mu.Unlock()
+	}
+}
