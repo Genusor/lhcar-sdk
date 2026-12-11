@@ -134,7 +134,37 @@ jobs:
           test -s android/app/libs/lhcar.aar
 
       - name: Build Android APK
-        run: gradle -p android assembleDebug --stacktrace
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          for attempt in 1 2 3; do
+            echo "Gradle build attempt $attempt/3"
+
+            if gradle -p android assembleDebug \
+                --no-daemon \
+                --max-workers=2 \
+                --no-parallel \
+                --console=plain 2>&1 | tee /tmp/gradle-build.log; then
+              exit 0
+            fi
+
+            if ! grep -Eq '429|Too Many Requests|503 Service Unavailable' /tmp/gradle-build.log; then
+              echo "Non-transient build error"
+              exit 1
+            fi
+
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+
+            DELAY=$((attempt * 120))
+
+            echo "Repository rate limit. Retrying in $DELAY seconds"
+            sleep "$DELAY"
+          done
+
+          exit 1
 
       - name: Upload Android APK
         uses: actions/upload-artifact@v4
