@@ -122,7 +122,6 @@ jobs:
 
           go get golang.org/x/mobile/bind@"$MOBILE_VERSION"
 
-          gomobile init
 
           mkdir -p android/app/libs
 
