@@ -148,6 +148,9 @@ func (c *Client) Arm(on bool) {
 	c.analog = false
 	c.steering, c.throttle = 0, 0
 	c.deadline = time.Time{}
+	if c.stats.Armed {
+		c.deadline = time.Now().Add(250 * time.Millisecond)
+	}
 }
 func (c *Client) Drive(d string) {
 	c.mu.Lock()
@@ -284,6 +287,7 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 						packet = Packet("neutral")
 						if time.Since(c.stats.LastFrame) > 500*time.Millisecond {
 							c.stats.Armed = false
+							c.stats.Error = "Video watchdog: frame timeout"
 						}
 					}
 					ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
