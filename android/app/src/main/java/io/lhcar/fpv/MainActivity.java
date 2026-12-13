@@ -79,6 +79,10 @@ public class MainActivity extends Activity {
   String[] scales={tr("Fill (crop)","Заполнить (обрезка)"),tr("Fit","С пропорциями"),tr("Stretch","Растянуть")};Spinner scale=new Spinner(this);scale.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,scales));scale.setSelection(prefs.getInt("scale",0));scale.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(android.widget.AdapterView<?> p){} public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){image.setScaleType(i==0?ImageView.ScaleType.CENTER_CROP:i==1?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.FIT_XY);prefs.edit().putInt("scale",i).apply();}});panel.addView(scale);
   Switch diagnostic=new Switch(this);diagnostic.setText(tr("Telemetry overlay","Диагностика видео"));diagnostic.setChecked(telemetryEnabled);diagnostic.setOnCheckedChangeListener((v,on)->{telemetryEnabled=on;telemetryView.setVisibility(on?View.VISIBLE:View.GONE);prefs.edit().putBoolean("telemetry",on).apply();});panel.addView(diagnostic);
   Switch latency=new Switch(this);latency.setText(tr("Wi-Fi Low Latency","Wi-Fi: низкая задержка"));latency.setChecked(lowLatency);latency.setOnCheckedChangeListener((v,on)->{lowLatency=on;prefs.edit().putBoolean("lowLatency",on).apply();worker.execute(this::updateWifiLock);});panel.addView(latency);
+  Switch compact=new Switch(this);compact.setText(tr("Compact telemetry","Компактная диагностика"));compact.setChecked(compactTelemetry);compact.setOnCheckedChangeListener((v,on)->{compactTelemetry=on;prefs.edit().putBoolean("compactTelemetry",on).apply();});panel.addView(compact);
+  Button reset=new Button(this);reset.setText(tr("Reset session display statistics","Сброс статистики отображения"));reset.setOnClickListener(v->{resetTelemetry.incrementAndGet();telemetryView.setText(tr("Collecting…","Сбор данных…"));});panel.addView(reset);
+  Button export=new Button(this);export.setText(tr("Share diagnostics","Экспорт диагностики"));export.setOnClickListener(v->exportDiagnostics());panel.addView(export);
+  bluetoothNotice(panel);
   ScrollView scroll=new ScrollView(this);scroll.addView(panel);new android.app.AlertDialog.Builder(this).setTitle(tr("Settings","Настройки")).setView(scroll).setPositiveButton("OK",null).show();}
  private interface IntChange{void set(int v);}
  private void setting(LinearLayout panel,String name,int max,int value,IntChange change){TextView t=new TextView(this);t.setText(name+": "+value+"%");panel.addView(t);SeekBar b=new SeekBar(this);b.setMax(max);b.setProgress(value);panel.addView(b);b.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener(){public void onStartTrackingTouch(SeekBar s){}public void onStopTrackingTouch(SeekBar s){}public void onProgressChanged(SeekBar s,int v,boolean user){t.setText(name+": "+v+"%");if(user)change.set(v);}});}
@@ -97,11 +101,58 @@ public class MainActivity extends Activity {
  private final AtomicLong armEpoch=new AtomicLong();
  private volatile int generation;
  private ImageView image;
- private TextView status, telemetryView;
+ private TextView status, telemetryView, connectionOverlay;
+ private volatile boolean compactTelemetry;
+ private volatile boolean videoConfirmed;
+ private final AtomicLong resetTelemetry = new AtomicLong();
+ private long appliedReset;
+ private void overlay(String message){connectionOverlay.setText(message);connectionOverlay.setVisibility(message.isEmpty()?View.GONE:View.VISIBLE);}
+ private void bluetoothNotice(LinearLayout panel){
+    TextView note=new TextView(this);note.setText(tr("Bluetooth may interfere with 2.4 GHz video. Turn it off when not using a wireless gamepad.","Bluetooth может мешать видео на 2,4 ГГц. Отключите его, если не используете беспроводной геймпад."));panel.addView(note);
+    Button settings=new Button(this);settings.setText(tr("Bluetooth settings","Настройки Bluetooth"));settings.setOnClickListener(v->startActivity(new android.content.Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)));panel.addView(settings);
+ }
+ private void exportDiagnostics(){
+    android.content.Intent intent=new android.content.Intent(android.content.Intent.ACTION_SEND);
+    intent.setType("text/plain");intent.putExtra(android.content.Intent.EXTRA_TEXT,telemetry.export());
+    startActivity(android.content.Intent.createChooser(intent,tr("Share diagnostics","Поделиться диагностикой")));
+ }
  private volatile boolean telemetryEnabled;
  private final Telemetry telemetry = new Telemetry();
  private ConnectivityManager cm;
  private Network bound; // worker-owned
+ private volatile ConnectivityManager.NetworkCallback carRequest;
+ private volatile Network requestedNetwork;
+ private volatile boolean wifiPromptPending;
+ private volatile boolean wifiRequestFailed;
+ private static final int WIFI_PERMISSION=42;
+ private boolean wifiPermission(){
+    String permission=Build.VERSION.SDK_INT>=33?"android.permission.NEARBY_WIFI_DEVICES":"android.permission.ACCESS_FINE_LOCATION";
+    if(checkSelfPermission(permission)==android.content.pm.PackageManager.PERMISSION_GRANTED)return true;
+    requestPermissions(new String[]{permission},WIFI_PERMISSION);return false;
+ }
+ @Override public void onRequestPermissionsResult(int code,String[] permissions,int[] results){
+    super.onRequestPermissionsResult(code,permissions,results);
+    if(code==WIFI_PERMISSION&&results.length>0&&results[0]==android.content.pm.PackageManager.PERMISSION_GRANTED)connect();
+ }
+ private void releaseCarRequest(){
+    ConnectivityManager.NetworkCallback cb=carRequest;carRequest=null;requestedNetwork=null;wifiPromptPending=false;
+    if(cb!=null)try{cm.unregisterNetworkCallback(cb);}catch(IllegalArgumentException ignored){}
+ }
+ private void requestCarWifi(int g){
+    if(Build.VERSION.SDK_INT<29||carRequest!=null||wifiRequestFailed)return;
+    String permission=Build.VERSION.SDK_INT>=33?"android.permission.NEARBY_WIFI_DEVICES":"android.permission.ACCESS_FINE_LOCATION";
+    if(checkSelfPermission(permission)!=android.content.pm.PackageManager.PERMISSION_GRANTED){connectionStatus(g,tr("Wi-Fi permission required: press Connect","Нужно разрешение Wi-Fi: нажмите Подключить"));return;}
+    android.net.wifi.WifiNetworkSpecifier spec=new android.net.wifi.WifiNetworkSpecifier.Builder().setSsid("LHcar-H5175F").build();
+    NetworkRequest req=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec).build();
+    ConnectivityManager.NetworkCallback cb=new ConnectivityManager.NetworkCallback(){
+        @Override public void onAvailable(Network n){if(carRequest!=this)return;requestedNetwork=n;wifiPromptPending=false;Log.i("LHCar","Car Wi-Fi available");}
+        @Override public void onLost(Network n){if(carRequest!=this)return;if(n.equals(requestedNetwork))requestedNetwork=null;Log.i("LHCar","Car Wi-Fi lost");}
+        @Override public void onUnavailable(){if(carRequest!=this)return;carRequest=null;requestedNetwork=null;wifiPromptPending=false;wifiRequestFailed=true;connectionStatus(g,tr("Wi-Fi unavailable: press Connect to retry","Wi-Fi недоступен: нажмите Подключить"));}
+    };
+    carRequest=cb;wifiPromptPending=true;
+    try{cm.requestNetwork(req,cb,30000);}catch(RuntimeException e){releaseCarRequest();wifiRequestFailed=true;throw e;}
+ }
+
  private String boundSource;
  private volatile boolean wanted;
  private long openedAt;
@@ -118,7 +169,7 @@ public class MainActivity extends Activity {
   LinearLayout buttons=new LinearLayout(this);bar.addView(buttons);button(buttons,tr("Connect","Подключить"),this::connect);armButton=button(buttons,tr("Arm","Старт"),()->{Session s=session;if(s!=null&&mode!=1&&armButton.isEnabled()){disarm();
         final long epoch=armEpoch.get();
         worker.execute(()->{
-            if(session!=s||!active||!wanted||mode==1||!focused||epoch!=armEpoch.get())return;
+            if(session!=s||!videoConfirmed||!active||!wanted||mode==1||!focused||epoch!=armEpoch.get())return;
             actualSteering=actualThrottle=0;
             steering=throttle=0;
             s.arm(true);
@@ -129,14 +180,20 @@ public class MainActivity extends Activity {
         });}});button(buttons,"STOP",this::disarm);button(buttons,"FPV",()->changeMode(1));button(buttons,tr("Pad","Геймпад"),()->changeMode(mode==2?0:2));button(buttons,"⚙",this::settings);button(buttons,"×",this::disconnect);
   controls=new LinearLayout(this);controls.setMotionEventSplittingEnabled(true);controls.setAlpha(prefs.getFloat("opacity",.75f));root.addView(controls,new FrameLayout.LayoutParams(-1,dp(150),Gravity.BOTTOM));
   steerStick=new AxisStick(this,true,v->steering=armed?v:0);gasStick=new AxisStick(this,false,v->throttle=armed?v:0);controls.addView(steerStick,new LinearLayout.LayoutParams(dp(150),-1));controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));controls.addView(gasStick,new LinearLayout.LayoutParams(dp(150),-1));
-  lowLatency=prefs.getBoolean("lowLatency",false);telemetryEnabled=prefs.getBoolean("telemetry",true);telemetryView=new TextView(this);telemetryView.setTextColor(-1);telemetryView.setTextSize(12);telemetryView.setTypeface(android.graphics.Typeface.MONOSPACE);telemetryView.setBackgroundColor(0x99000000);telemetryView.setPadding(dp(6),dp(4),dp(6),dp(4));FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);tp.topMargin=dp(100);root.addView(telemetryView,tp);telemetryView.setVisibility(telemetryEnabled?View.VISIBLE:View.GONE);
+  compactTelemetry=prefs.getBoolean("compactTelemetry",true);lowLatency=prefs.getBoolean("lowLatency",false);telemetryEnabled=prefs.getBoolean("telemetry",true);telemetryView=new TextView(this);telemetryView.setTextColor(-1);telemetryView.setTextSize(12);telemetryView.setTypeface(android.graphics.Typeface.MONOSPACE);telemetryView.setBackgroundColor(0x99000000);telemetryView.setPadding(dp(6),dp(4),dp(6),dp(4));FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);tp.topMargin=dp(100);root.addView(telemetryView,tp);telemetryView.setVisibility(telemetryEnabled?View.VISIBLE:View.GONE);
+  connectionOverlay=new TextView(this);connectionOverlay.setTextColor(-1);connectionOverlay.setTextSize(20);connectionOverlay.setGravity(Gravity.CENTER);connectionOverlay.setBackgroundColor(0xbb000000);root.addView(connectionOverlay,new FrameLayout.LayoutParams(-1,-1));overlay(tr("Not connected","Нет подключения"));
+  // Keep the controls above the non-interactive stale-video overlay.
+  bar.bringToFront();controls.bringToFront();telemetryView.bringToFront();armButton.setEnabled(false);
   exit=new Button(this);exit.setText("⛶");exit.setAlpha(.65f);exit.setOnClickListener(v->changeMode(0));root.addView(exit,new FrameLayout.LayoutParams(dp(56),dp(48),Gravity.TOP|Gravity.RIGHT));exit.setVisibility(View.GONE);setContentView(root);
   worker.scheduleWithFixedDelay(this::maintainConnection,0,500,TimeUnit.MILLISECONDS);
   worker.scheduleAtFixedRate(()->{try{Session s=session;if(s==null||!active||!armed){actualSteering=actualThrottle=0;return;}if(mode==1)return;if(!new org.json.JSONObject(s.statsJSON()).optBoolean("Armed")){disarm();return;}if(mode==2&&(gamepadId<0||android.os.SystemClock.elapsedRealtime()-gamepadEvent>250)){disarm();return;}if(steering==0 && throttle==0){actualSteering=actualThrottle=0;}actualSteering=steering*steerMax;actualThrottle=rampGas(actualThrottle,gas(throttle));s.driveAxes(actualSteering,actualThrottle);}catch(Exception e){
         Log.e("LHCar", "SAFE: worker exception", e);
         disarm();
     }},0,70,TimeUnit.MILLISECONDS);
-  videoWorker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null){long start=System.nanoTime();bitmap=BitmapFactory.decodeByteArray(data,0,data.length);telemetry.decoded(System.nanoTime()-start,bitmap!=null);}}if(bitmap!=null)pendingBitmap.set(bitmap);final String metrics=telemetry.sample(s,j,presented.get(),lowLatency);postLatest(()->{if(session!=s||!active)return;Bitmap frame=pendingBitmap.getAndSet(null);if(frame!=null){image.setImageBitmap(frame);presented.incrementAndGet();}if(metrics!=null)telemetryView.setText(metrics);armButton.setEnabled(wanted&&mode!=1&&!a&&j.optBoolean("ControlReady")&&j.optLong("FrameAgeMs",-1)>=0&&j.optLong("FrameAgeMs",-1)<=500);status.setText("Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?(j.optBoolean("VideoBlocked")?"VIDEO STALE":"ARMED"):"SAFE")+" | "+(j.optString("ControlError","").isEmpty()?j.optString("Error",""):j.optString("ControlError","")));});}catch(Exception e){
+  videoWorker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null){long start=System.nanoTime();bitmap=BitmapFactory.decodeByteArray(data,0,data.length);telemetry.decoded(System.nanoTime()-start,bitmap!=null);}}if(bitmap!=null)pendingBitmap.set(bitmap);if(appliedReset!=resetTelemetry.get()){appliedReset=resetTelemetry.get();telemetry.reset();}final String metrics=telemetry.sample(s,j,presented.get(),lowLatency);postLatest(()->{if(session!=s||!active)return;Bitmap frame=pendingBitmap.getAndSet(null);if(frame!=null){image.setImageBitmap(frame);presented.incrementAndGet();}long age=j.optLong("FrameAgeMs",-1);boolean fresh=n>0&&age>=0&&age<=500;
+    if(fresh&&!videoConfirmed){videoConfirmed=true;Log.i("LHCar","Connected / SAFE: first video confirmed");}
+    overlay(fresh?"":n==0?tr("Waiting for video…","Ожидание видео…"):tr("Video interrupted / SAFE","Видео прервано / SAFE"));
+    if(metrics!=null){telemetryView.setText(compactTelemetry?telemetry.compact():metrics);telemetryView.setTextColor(telemetry.qualityColor());}armButton.setEnabled(videoConfirmed&&wanted&&mode!=1&&!a&&j.optBoolean("ControlReady")&&j.optLong("FrameAgeMs",-1)>=0&&j.optLong("FrameAgeMs",-1)<=500);status.setText((!fresh?tr("Waiting for video | ","Ожидание видео | "):"")+"Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?(j.optBoolean("VideoBlocked")?"VIDEO STALE":"ARMED"):"SAFE")+" | "+(j.optString("ControlError","").isEmpty()?j.optString("Error",""):j.optString("ControlError","")));});}catch(Exception e){
         Log.e("LHCar", "SAFE: worker exception", e);
         disarm();
     }},0,10,TimeUnit.MILLISECONDS);
@@ -150,7 +207,9 @@ public class MainActivity extends Activity {
         }
         armed=false;steering=throttle=0;Session s=session;if(s!=null)s.arm(false);ui.post(()->{if(steerStick!=null)steerStick.reset();if(gasStick!=null)gasStick.reset();});}
  private void connect(){
-    armButton.setEnabled(false); disarm(); wanted=true;
+    if(Build.VERSION.SDK_INT>=29&&!wifiPermission())return;
+    wifiRequestFailed=false;
+    armButton.setEnabled(false); videoConfirmed=false;overlay(tr("Connecting…","Подключение…")); disarm(); wanted=true;
     final int g=++generation;
     worker.execute(()->{if(g!=generation)return;closeSession();nextRetry=0;maintainConnection();});
  }
@@ -160,7 +219,7 @@ public class MainActivity extends Activity {
     for(LinkAddress a:p.getLinkAddresses())if(a.getAddress() instanceof Inet4Address && a.getAddress().getHostAddress().startsWith("192.168.18."))return a.getAddress().getHostAddress();
     return null;
  }
- private void connectionStatus(int g,String message){ui.post(()->{if(g==generation&&wanted){armButton.setEnabled(false);status.setText(message);}});}
+ private void connectionStatus(int g,String message){ui.post(()->{if(g==generation&&wanted){armButton.setEnabled(false);status.setText(message);overlay(message);}});}
  private void maintainConnection(){
     if(!active||!wanted)return;
     final int g=generation;
@@ -180,20 +239,25 @@ public class MainActivity extends Activity {
         if(now<nextRetry)return;
         nextRetry=now+2000;
         Network selected=null;String source=null;
-        for(Network n:cm.getAllNetworks()){source=sourceFor(n);if(source!=null){selected=n;break;}}
-        if(selected==null){connectionStatus(g,tr("Waiting for car Wi-Fi","Ожидание Wi-Fi машинки"));return;}
+        Network requested=requestedNetwork;
+        if(requested!=null){source=sourceFor(requested);if(source!=null)selected=requested;}
+        if(selected==null&&carRequest==null)for(Network n:cm.getAllNetworks()){source=sourceFor(n);if(source!=null){selected=n;break;}}
+        if(selected==null){
+            if(wifiRequestFailed){connectionStatus(g,tr("Wi-Fi unavailable: press Connect to retry","Wi-Fi недоступен: нажмите Подключить"));return;}
+            connectionStatus(g,tr("Waiting for car Wi-Fi","Ожидание Wi-Fi машинки"));requestCarWifi(g);return;
+        }
         if(!cm.bindProcessToNetwork(selected))throw new IllegalStateException("Network binding failed");
         bound=selected;boundSource=source;
         Session s=Mobile.newSession();
         if(mode==1)s.startVideoOnly("192.168.18.1",source);else s.start("192.168.18.1",source);
         if(!active||!wanted||g!=generation){s.stop();closeSession();return;}
         frames=-1;pendingBitmap.set(null);openedAt=android.os.SystemClock.elapsedRealtime();controlFaultSince=0;session=s;updateWifiLock();
-        Log.i("LHCar","Connected / SAFE");
+        connectionStatus(g,tr("Waiting for video…","Ожидание видео…"));Log.i("LHCar","UDP opened / WAITING_VIDEO");
     }catch(Exception e){disarm();closeSession();nextRetry=android.os.SystemClock.elapsedRealtime()+2000;connectionStatus(g,e.toString());Log.w("LHCar","Reconnect failed",e);}
  }
- private void closeSession(){Session s=session;session=null;pendingBitmap.set(null);updateWifiLock();if(s!=null){s.arm(false);s.stop();}if(bound!=null){cm.bindProcessToNetwork(null);bound=null;}boundSource=null;}
- private void disconnect(){wanted=false;++generation;disarm();armButton.setEnabled(false);worker.execute(this::closeSession);image.setImageDrawable(null);status.setText(tr("Disconnected","Отключено"));}
+ private void closeSession(){videoConfirmed=false;Session s=session;session=null;pendingBitmap.set(null);updateWifiLock();if(s!=null){s.arm(false);s.stop();}if(bound!=null){cm.bindProcessToNetwork(null);bound=null;}boundSource=null;}
+ private void disconnect(){wanted=false;++generation;disarm();armButton.setEnabled(false);worker.execute(()->{closeSession();releaseCarRequest();});image.setImageDrawable(null);status.setText(tr("Disconnected","Отключено"));overlay(tr("Disconnected","Отключено"));}
  @Override protected void onResume(){super.onResume();active=true;}
- @Override protected void onPause(){active=false;disconnect();super.onPause();}
- @Override protected void onDestroy(){videoWorker.shutdownNow();worker.shutdown();super.onDestroy();}
+ @Override protected void onPause(){active=false;if(wifiPromptPending){disarm();}else disconnect();super.onPause();}
+ @Override protected void onDestroy(){wanted=false;worker.execute(()->{closeSession();releaseCarRequest();});videoWorker.shutdownNow();worker.shutdown();super.onDestroy();}
 }
