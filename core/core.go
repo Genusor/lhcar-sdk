@@ -196,6 +196,11 @@ func (a *Assembler) Push(p []byte) []byte {
 }
 
 type Stats struct {
+	ControlError, LastControlError         string
+	ControlErrors                          uint64
+	LastControlSuccess, LastControlFailure time.Time
+	ControlReady                           bool
+
 	Frames, Dropped, Packets, Bytes                                                                                                       uint64
 	LastFrame                                                                                                                             time.Time
 	Error                                                                                                                                 string
@@ -271,7 +276,7 @@ func (c *Client) accept(neutral bool) bool {
 func (c *Client) Arm(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stats.Armed = on && !c.videoOnly && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
+	c.stats.Armed = on && c.stats.ControlReady && !c.videoOnly && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
 	c.stats.VideoBlocked = false
 	c.direction = "neutral"
 	c.analog = false
@@ -425,8 +430,19 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 					ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 					_, e := ctrl.Write(packet)
 					if e != nil {
-						c.stats.Error = e.Error()
+						c.stats.ControlError = e.Error()
+						c.stats.LastControlError = e.Error()
+						c.stats.ControlErrors++
+						c.stats.LastControlFailure = time.Now()
+						c.stats.ControlReady = false
 						c.stats.Armed = false
+						c.direction = "neutral"
+						c.steering, c.throttle = 0, 0
+						c.deadline = time.Time{}
+					} else {
+						c.stats.ControlError = ""
+						c.stats.LastControlSuccess = time.Now()
+						c.stats.ControlReady = true
 					}
 					c.mu.Unlock()
 				}
@@ -481,6 +497,9 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 				}
 			}
 			c.stats.LastFrame = now
+			if !c.stats.Armed {
+				c.stats.Error = ""
+			}
 		}
 		c.mu.Unlock()
 	}

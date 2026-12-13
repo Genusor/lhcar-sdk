@@ -71,6 +71,7 @@ func TestInterleaved(t *testing.T) {
 func TestVideoGate(t *testing.T) {
 	c := New()
 	c.running = true
+	c.stats.ControlReady = true
 	c.stats.LastFrame = time.Now()
 	c.Arm(true)
 	c.stats.LastFrame = time.Now().Add(-time.Second)
@@ -117,5 +118,20 @@ func TestInvalidJPEGDiagnostics(t *testing.T) {
 	a.Push(fragment(1, 1, 1, []byte{1, 2, 3}))
 	if a.InvalidJPEG != 1 || a.Dropped != 1 {
 		t.Fatalf("%+v", a)
+	}
+}
+
+func TestArmRequiresControlReady(t *testing.T) {
+	c := New()
+	c.running = true
+	c.stats.LastFrame = time.Now()
+	c.Arm(true)
+	if c.stats.Armed {
+		t.Fatal("armed without control readiness")
+	}
+	c.stats.ControlReady = true
+	c.Arm(true)
+	if !c.stats.Armed {
+		t.Fatal("ready session rejected")
 	}
 }
