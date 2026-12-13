@@ -94,3 +94,28 @@ func TestVideoGate(t *testing.T) {
 		t.Fatal("timeout")
 	}
 }
+
+func TestMissingFragmentDiagnostics(t *testing.T) {
+	a := Assembler{}
+	a.Push(fragment(1, 0, 1, []byte{255, 216}))
+	a.Push(fragment(1, 1, 3, []byte{255, 217}))
+	a.Push(fragment(5, 1, 1, []byte{255, 216, 255, 217}))
+	if a.Dropped != 1 || a.IncompleteFrames != 1 || a.MissingFragments != 1 || a.UnknownTailFrames != 0 || a.SkippedFrameIDs != 3 {
+		t.Fatalf("%+v", a)
+	}
+}
+func TestUnknownTailDiagnostics(t *testing.T) {
+	a := Assembler{}
+	a.Push(fragment(1, 0, 2, []byte{42}))
+	a.Push(fragment(5, 1, 1, []byte{255, 216, 255, 217}))
+	if a.UnknownTailFrames != 1 || a.MissingFragments != 1 {
+		t.Fatalf("%+v", a)
+	}
+}
+func TestInvalidJPEGDiagnostics(t *testing.T) {
+	a := Assembler{}
+	a.Push(fragment(1, 1, 1, []byte{1, 2, 3}))
+	if a.InvalidJPEG != 1 || a.Dropped != 1 {
+		t.Fatalf("%+v", a)
+	}
+}

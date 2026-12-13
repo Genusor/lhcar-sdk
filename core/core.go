@@ -61,28 +61,53 @@ type partial struct {
 	last, size int
 }
 type Assembler struct {
-	active                    bool
-	newest                    byte
-	lastPacket                time.Time
-	slots                     map[byte]*partial
-	finished                  map[byte]bool
-	published                 bool
-	publishedID               byte
-	Dropped, Duplicates, Late uint64
+	active                                                                                                                                bool
+	newest                                                                                                                                byte
+	lastPacket                                                                                                                            time.Time
+	slots                                                                                                                                 map[byte]*partial
+	finished                                                                                                                              map[byte]bool
+	published                                                                                                                             bool
+	publishedID                                                                                                                           byte
+	Dropped, Duplicates, Late                                                                                                             uint64
+	IncompleteFrames, MissingFragments, UnknownTailFrames, InvalidJPEG, OversizeFrames, InvalidPackets, SkippedFrameIDs, SupersededFrames uint64
+}
+
+// discard counts only known missing indices; without a final fragment the tail is unknown.
+func (a *Assembler) discard(f *partial) {
+	a.Dropped++
+	a.IncompleteFrames++
+	end := f.last
+	if end == 0 {
+		a.UnknownTailFrames++
+		for n := range f.parts {
+			if n > end {
+				end = n
+			}
+		}
+	}
+	for n := 1; n <= end; n++ {
+		if _, ok := f.parts[n]; !ok {
+			a.MissingFragments++
+		}
+	}
 }
 
 func (a *Assembler) Push(p []byte) []byte {
 	if len(p) < 4 || p[1] > 1 {
+		a.InvalidPackets++
 		return nil
 	}
 	n := int(binary.LittleEndian.Uint16(p[2:4]))
 	if n < 1 || n > 1024 {
+		a.InvalidPackets++
 		return nil
 	}
 	now := time.Now()
 	id := p[0]
 	if !a.active || now.Sub(a.lastPacket) > time.Second {
-		a.Dropped += uint64(len(a.slots))
+		for _, f := range a.slots {
+			a.discard(f)
+		}
 		a.active = true
 		a.newest = id
 		a.slots = make(map[byte]*partial)
@@ -91,12 +116,15 @@ func (a *Assembler) Push(p []byte) []byte {
 	}
 	a.lastPacket = now
 	if d := int8(id - a.newest); d > 0 {
+		if d > 1 {
+			a.SkippedFrameIDs += uint64(d - 1)
+		}
 		a.newest = id
 	}
 	for k := range a.slots {
 		if uint8(a.newest-k) >= 4 {
+			a.discard(a.slots[k])
 			delete(a.slots, k)
-			a.Dropped++
 		}
 	}
 	for k := range a.finished {
@@ -131,6 +159,7 @@ func (a *Assembler) Push(p []byte) []byte {
 		f.last = n
 	}
 	if f.size > 2*1024*1024 {
+		a.OversizeFrames++
 		delete(a.slots, id)
 		a.finished[id] = true
 		a.Dropped++
@@ -152,10 +181,12 @@ func (a *Assembler) Push(p []byte) []byte {
 	a.finished[id] = true
 	end := bytes.LastIndex(out, []byte{255, 217})
 	if !bytes.HasPrefix(out, []byte{255, 216}) || end < 2 {
+		a.InvalidJPEG++
 		a.Dropped++
 		return nil
 	}
 	if a.published && int8(id-a.publishedID) <= 0 {
+		a.SupersededFrames++
 		a.Late++
 		return nil
 	}
@@ -165,15 +196,16 @@ func (a *Assembler) Push(p []byte) []byte {
 }
 
 type Stats struct {
-	Frames, Dropped, Packets, Bytes uint64
-	LastFrame                       time.Time
-	Error                           string
-	Armed                           bool
-	VideoBlocked                    bool
-	Duplicates, Late                uint64
-	BufferError                     string
-	MaxFrameGapMs                   int64
-	FrameAgeMs                      int64
+	Frames, Dropped, Packets, Bytes                                                                                                       uint64
+	LastFrame                                                                                                                             time.Time
+	Error                                                                                                                                 string
+	Armed                                                                                                                                 bool
+	VideoBlocked                                                                                                                          bool
+	Duplicates, Late                                                                                                                      uint64
+	BufferError                                                                                                                           string
+	MaxFrameGapMs                                                                                                                         int64
+	FrameAgeMs                                                                                                                            int64
+	IncompleteFrames, MissingFragments, UnknownTailFrames, InvalidJPEG, OversizeFrames, InvalidPackets, SkippedFrameIDs, SupersededFrames uint64
 }
 type Client struct {
 	mu                 sync.Mutex
@@ -430,6 +462,14 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 		c.stats.Dropped = a.Dropped
 		c.stats.Duplicates = a.Duplicates
 		c.stats.Late = a.Late
+		c.stats.IncompleteFrames = a.IncompleteFrames
+		c.stats.MissingFragments = a.MissingFragments
+		c.stats.UnknownTailFrames = a.UnknownTailFrames
+		c.stats.InvalidJPEG = a.InvalidJPEG
+		c.stats.OversizeFrames = a.OversizeFrames
+		c.stats.InvalidPackets = a.InvalidPackets
+		c.stats.SkippedFrameIDs = a.SkippedFrameIDs
+		c.stats.SupersededFrames = a.SupersededFrames
 		if f != nil {
 			c.frame = f
 			c.stats.Frames++
