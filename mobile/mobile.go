@@ -23,3 +23,7 @@ func (s *Session) StatsJSON() string {
 func (s *Session) DriveAxes(steering, throttle float64) { s.c.DriveAxes(steering, throttle) }
 
 func (s *Session) StartVideoOnly(host, source string) error { return s.c.StartVideoOnly(host, source) }
+
+func (s *Session) StartOnNetwork(host, source string, videoOnly bool, handle int64) error {
+	return s.c.StartOnNetwork(host, source, videoOnly, handle)
+}

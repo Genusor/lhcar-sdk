@@ -146,7 +146,7 @@ public class MainActivity extends Activity {
     NetworkRequest req=new NetworkRequest.Builder().addTransportType(NetworkCapabilities.TRANSPORT_WIFI).removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET).setNetworkSpecifier(spec).build();
     ConnectivityManager.NetworkCallback cb=new ConnectivityManager.NetworkCallback(){
         @Override public void onAvailable(Network n){if(carRequest!=this)return;requestedNetwork=n;wifiPromptPending=false;Log.i("LHCar","Car Wi-Fi available");}
-        @Override public void onLost(Network n){if(carRequest!=this)return;if(n.equals(requestedNetwork))requestedNetwork=null;Log.i("LHCar","Car Wi-Fi lost");}
+        @Override public void onLost(Network n){if(carRequest!=this)return;if(n.equals(requestedNetwork))requestedNetwork=null;Log.i("LHCar","Car Wi-Fi lost");worker.execute(()->{if(carRequest==this){disarm();closeSession();releaseCarRequest();nextRetry=0;}});}
         @Override public void onUnavailable(){if(carRequest!=this)return;carRequest=null;requestedNetwork=null;wifiPromptPending=false;wifiRequestFailed=true;connectionStatus(g,tr("Wi-Fi unavailable: press Connect to retry","Wi-Fi недоступен: нажмите Подключить"));}
     };
     carRequest=cb;wifiPromptPending=true;
@@ -246,18 +246,24 @@ public class MainActivity extends Activity {
             if(wifiRequestFailed){connectionStatus(g,tr("Wi-Fi unavailable: press Connect to retry","Wi-Fi недоступен: нажмите Подключить"));return;}
             connectionStatus(g,tr("Waiting for car Wi-Fi","Ожидание Wi-Fi машинки"));requestCarWifi(g);return;
         }
-        if(!cm.bindProcessToNetwork(selected))throw new IllegalStateException("Network binding failed");
+        Log.i("LHCar","Selected network="+selected+" handle="+selected.getNetworkHandle()+" properties="+cm.getLinkProperties(selected));
+        try(java.net.DatagramSocket probe=new java.net.DatagramSocket(null)){
+            selected.bindSocket(probe);
+            probe.bind(new java.net.InetSocketAddress(source,0));
+            probe.connect(new java.net.InetSocketAddress("192.168.18.1",7080));
+            Log.i("LHCar","Java UDP probe connected (no packets sent)");
+        }
         bound=selected;boundSource=source;
         Session s=Mobile.newSession();
-        if(mode==1)s.startVideoOnly("192.168.18.1",source);else s.start("192.168.18.1",source);
+        s.startOnNetwork("192.168.18.1",source,mode==1,selected.getNetworkHandle());
         if(!active||!wanted||g!=generation){s.stop();closeSession();return;}
         frames=-1;pendingBitmap.set(null);openedAt=android.os.SystemClock.elapsedRealtime();controlFaultSince=0;session=s;updateWifiLock();
         connectionStatus(g,tr("Waiting for video…","Ожидание видео…"));Log.i("LHCar","UDP opened / WAITING_VIDEO");
     }catch(Exception e){disarm();closeSession();nextRetry=android.os.SystemClock.elapsedRealtime()+2000;connectionStatus(g,e.toString());Log.w("LHCar","Reconnect failed",e);}
  }
- private void closeSession(){videoConfirmed=false;Session s=session;session=null;pendingBitmap.set(null);updateWifiLock();if(s!=null){s.arm(false);s.stop();}if(bound!=null){cm.bindProcessToNetwork(null);bound=null;}boundSource=null;}
+ private void closeSession(){videoConfirmed=false;Session s=session;session=null;pendingBitmap.set(null);updateWifiLock();if(s!=null){s.arm(false);s.stop();}bound=null;boundSource=null;}
  private void disconnect(){wanted=false;++generation;disarm();armButton.setEnabled(false);worker.execute(()->{closeSession();releaseCarRequest();});image.setImageDrawable(null);status.setText(tr("Disconnected","Отключено"));overlay(tr("Disconnected","Отключено"));}
  @Override protected void onResume(){super.onResume();active=true;}
- @Override protected void onPause(){active=false;if(wifiPromptPending){disarm();}else disconnect();super.onPause();}
+ @Override protected void onPause(){active=false;if(wifiPromptPending||(wanted&&session==null&&carRequest!=null)){disarm();}else disconnect();super.onPause();}
  @Override protected void onDestroy(){wanted=false;worker.execute(()->{closeSession();releaseCarRequest();});videoWorker.shutdownNow();worker.shutdown();super.onDestroy();}
 }

@@ -313,9 +313,12 @@ func (c *Client) DriveAxes(steering, throttle float64) {
 		c.deadline = time.Now().Add(250 * time.Millisecond)
 	}
 }
-func (c *Client) Start(host, source string) error          { return c.start(host, source, false) }
-func (c *Client) StartVideoOnly(host, source string) error { return c.start(host, source, true) }
-func (c *Client) start(host, source string, videoOnly bool) error {
+func (c *Client) Start(host, source string) error          { return c.start(host, source, false, 0) }
+func (c *Client) StartVideoOnly(host, source string) error { return c.start(host, source, true, 0) }
+func (c *Client) StartOnNetwork(host, source string, videoOnly bool, handle int64) error {
+	return c.start(host, source, videoOnly, handle)
+}
+func (c *Client) start(host, source string, videoOnly bool, handle int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running {
@@ -334,7 +337,15 @@ func (c *Client) start(host, source string, videoOnly bool) error {
 		if e != nil {
 			return nil, e
 		}
-		return net.DialUDP("udp4", local, r)
+		if handle == 0 {
+			return net.DialUDP("udp4", local, r)
+		}
+		d := net.Dialer{LocalAddr: local, Control: networkControl(handle)}
+		conn, err := d.Dial("udp4", r.String())
+		if err != nil {
+			return nil, err
+		}
+		return conn.(*net.UDPConn), nil
 	}
 	var ctrl *net.UDPConn
 	if !videoOnly {
