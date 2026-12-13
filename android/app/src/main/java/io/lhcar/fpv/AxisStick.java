@@ -17,8 +17,11 @@ public final class AxisStick extends View {
  public void reset(){pointer=-1; update(0);}
  private void update(float v){value=Math.max(-1,Math.min(1,v)); float a=Math.abs(value); listener.change(a<=.08f?0:Math.copySign((a-.08f)/.92f,value)); invalidate();}
  @Override protected void onDraw(Canvas c){super.onDraw(c);float x=getWidth()/2f,y=getHeight()/2f,r=Math.min(x,y)*.85f;
-  paint.setColor(0x66293344);c.drawCircle(x,y,r,paint);paint.setColor(0x9964748b);c.drawLine(horizontal?x-r:x,horizontal?y:y-r,horizontal?x+r:x,horizontal?y:y+r,paint);
-  paint.setColor(0xaa60a5fa);c.drawCircle(x+(horizontal?value*r*.72f:0),y+(horizontal?0:-value*r*.72f),r*.25f,paint);
+  paint.setStyle(Paint.Style.FILL);paint.setColor(0xb0152232);c.drawCircle(x,y,r,paint);
+  paint.setStyle(Paint.Style.STROKE);paint.setStrokeWidth(2);paint.setColor(0xaa9cb9ce);c.drawCircle(x,y,r,paint);c.drawCircle(x,y,r*.76f,paint);
+  paint.setStrokeWidth(1);paint.setColor(0x889cb9ce);for(int i=-4;i<=4;i++){float d=i*r*.18f; if(horizontal)c.drawLine(x+d,y-r*.12f,x+d,y+r*.12f,paint);else c.drawLine(x-r*.12f,y+d,x+r*.12f,y+d,paint);}
+  paint.setStyle(Paint.Style.FILL);float kx=x+(horizontal?value*r*.72f:0),ky=y+(horizontal?0:-value*r*.72f);paint.setColor(0xff43c6df);c.drawCircle(kx,ky,r*.25f,paint);paint.setColor(0xffe8faff);c.drawCircle(kx,ky,r*.10f,paint);
+  paint.setTextAlign(Paint.Align.CENTER);paint.setTextSize(r*.19f);paint.setColor(0xffe8faff);c.drawText(horizontal?"STEER":"THROTTLE",x,y-r*.49f,paint);c.drawText(String.format(java.util.Locale.US,"%+d%%",Math.round(value*100)),x,y+r*.59f,paint);
  }
  @Override public boolean onTouchEvent(android.view.MotionEvent e){int action=e.getActionMasked(),i=e.getActionIndex();
   if(action==MotionEvent.ACTION_CANCEL){reset();return true;}
