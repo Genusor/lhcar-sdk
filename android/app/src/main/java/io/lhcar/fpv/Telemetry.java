@@ -1,0 +1,35 @@
+package io.lhcar.fpv;
+
+import android.os.SystemClock;
+import android.util.Log;
+import org.json.JSONObject;
+import java.util.Locale;
+import mobile.Session;
+
+/** Owned exclusively by the video executor. Rates use monotonic elapsed time. */
+final class Telemetry {
+    private Session session;
+    private long time, frames, bytes, packets, dropped;
+    String sample(Session current, JSONObject j) {
+        long now = SystemClock.elapsedRealtime();
+        long f = j.optLong("Frames"), b = j.optLong("Bytes");
+        long p = j.optLong("Packets"), d = j.optLong("Dropped");
+        if (session != current || f < frames || b < bytes || p < packets || d < dropped) {
+            session = current; time = now; frames = f; bytes = b; packets = p; dropped = d;
+            return "Telemetry: collecting...";
+        }
+        if (now - time < 1000) return null;
+        double seconds = (now - time) / 1000.0;
+        long df = f - frames, dd = d - dropped;
+        double loss = df + dd == 0 ? 0 : 100.0 * dd / (df + dd);
+        String age = j.optLong("FrameAgeMs", -1) < 0 ? "n/a" : j.optLong("FrameAgeMs") + " ms";
+        String state = j.optBoolean("Armed") ? (j.optBoolean("VideoBlocked") ? "BLOCKED" : "ARMED") : "SAFE";
+        String result = String.format(Locale.US,
+            "%.1f FPS | %.2f Mbps | %.0f pkt/s\nLoss: %.1f%% (%d total) | %s\nAge: %s | Max gap: %d ms\nDup: %d | Late: %d",
+            df / seconds, (b - bytes) * 8.0 / seconds / 1e6, (p - packets) / seconds,
+            loss, d, state, age, j.optLong("MaxFrameGapMs"), j.optLong("Duplicates"), j.optLong("Late"));
+        Log.i("LHCarTelemetry", result.replace('\n', ' ') + " | " + j.toString());
+        time = now; frames = f; bytes = b; packets = p; dropped = d;
+        return result;
+    }
+}

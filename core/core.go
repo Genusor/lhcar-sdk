@@ -172,6 +172,8 @@ type Stats struct {
 	VideoBlocked                    bool
 	Duplicates, Late                uint64
 	BufferError                     string
+	MaxFrameGapMs                   int64
+	FrameAgeMs                      int64
 }
 type Client struct {
 	mu                 sync.Mutex
@@ -193,7 +195,16 @@ func (c *Client) Snapshot() ([]byte, Stats) {
 	defer c.mu.Unlock()
 	return bytes.Clone(c.frame), c.stats
 }
-func (c *Client) Statistics() Stats { c.mu.Lock(); defer c.mu.Unlock(); return c.stats }
+func (c *Client) Statistics() Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.stats
+	s.FrameAgeMs = -1
+	if !s.LastFrame.IsZero() {
+		s.FrameAgeMs = time.Since(s.LastFrame).Milliseconds()
+	}
+	return s
+}
 func (c *Client) gate(now time.Time) {
 	if !c.stats.Armed {
 		return
@@ -422,7 +433,14 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 		if f != nil {
 			c.frame = f
 			c.stats.Frames++
-			c.stats.LastFrame = time.Now()
+			now := time.Now()
+			if !c.stats.LastFrame.IsZero() {
+				gap := now.Sub(c.stats.LastFrame).Milliseconds()
+				if gap > c.stats.MaxFrameGapMs {
+					c.stats.MaxFrameGapMs = gap
+				}
+			}
+			c.stats.LastFrame = now
 		}
 		c.mu.Unlock()
 	}
