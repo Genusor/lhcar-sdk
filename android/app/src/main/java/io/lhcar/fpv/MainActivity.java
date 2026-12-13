@@ -204,7 +204,7 @@ public class MainActivity extends Activity {
             armPending=false;ui.post(this::updateButtons);Log.i("LHCar", "ARM requested: "+s.statsJSON());
         });}});button(buttons,"FPV",()->changeMode(1));button(buttons,tr("Pad","Геймпад"),()->changeMode(mode==2?0:2));button(buttons,"⚙",this::settings);
   LinearLayout media=new LinearLayout(this);mediaPanel=media;media.setGravity(Gravity.CENTER);FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(200),dp(52),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);mp.bottomMargin=dp(12);root.addView(media,mp);
-  photoButton=button(media,"",()->{if(videoConfirmed&&latestJpeg!=null){capture.photo(latestJpeg);if(dualMode!=0&&phoneView.isAvailable()){Bitmap b=phoneView.getBitmap(640,480);if(b!=null)phoneCapture.photoBitmap(b);}}});photoButton.setCompoundDrawablesWithIntrinsicBounds(0,android.R.drawable.ic_menu_camera,0,0);photoButton.setContentDescription("Photo");
+  photoButton=button(media,"",()->{if(videoConfirmed&&latestJpeg!=null){capture.photo(latestJpeg);if(dualMode!=0&&phoneView.isAvailable()){Bitmap phoneBitmap=phoneView.getBitmap(640,480);if(phoneBitmap!=null)phoneCapture.photoBitmap(phoneBitmap);}}});photoButton.setCompoundDrawablesWithIntrinsicBounds(0,android.R.drawable.ic_menu_camera,0,0);photoButton.setContentDescription("Photo");
   recButton=button(media,"",()->{if(capture.recording()||phoneCapture.recording())stopRecording();else if(videoConfirmed&&latestJpeg!=null){capture.start();if(dualMode!=0&&recordLayout==1)phoneCapture.start();}updateRec();});updateRec();
   dualButton=button(media,"",this::dualDialog);dualButton.setCompoundDrawablesWithIntrinsicBounds(0,android.R.drawable.ic_menu_slideshow,0,0);dualButton.setContentDescription("Dual Camera");dualButton.setAlpha(.7f);
 
