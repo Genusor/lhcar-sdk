@@ -17,6 +17,7 @@ import mobile.Session;
 
 public class MainActivity extends Activity {
  private final ScheduledExecutorService worker = Executors.newSingleThreadScheduledExecutor();
+ private final ScheduledExecutorService videoWorker = Executors.newSingleThreadScheduledExecutor();
  private final Handler ui = new Handler(Looper.getMainLooper());
  private volatile Session session;
  private volatile float steering, throttle;
@@ -61,7 +62,7 @@ public class MainActivity extends Activity {
  private TextView status;
  private ConnectivityManager cm;
  private Network bound;
- private long frames = -1;
+ private volatile long frames = -1;
  private String tr(String en,String ru){return java.util.Locale.getDefault().getLanguage().equals("ru")?ru:en;}
  @Override public void onCreate(Bundle b){super.onCreate(b);getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);cm=getSystemService(ConnectivityManager.class);
   immersive();android.content.SharedPreferences prefs=getPreferences(0);minForward=prefs.getFloat("forward",.4f);minReverse=prefs.getFloat("reverse",.4f);steerMax=prefs.getFloat("steer",1f);step=prefs.getFloat("step",.14f);
@@ -82,17 +83,11 @@ public class MainActivity extends Activity {
   controls=new LinearLayout(this);controls.setMotionEventSplittingEnabled(true);controls.setAlpha(prefs.getFloat("opacity",.75f));root.addView(controls,new FrameLayout.LayoutParams(-1,dp(150),Gravity.BOTTOM));
   steerStick=new AxisStick(this,true,v->steering=armed?v:0);gasStick=new AxisStick(this,false,v->throttle=armed?v:0);controls.addView(steerStick,new LinearLayout.LayoutParams(dp(150),-1));controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));controls.addView(gasStick,new LinearLayout.LayoutParams(dp(150),-1));
   exit=new Button(this);exit.setText("⛶");exit.setAlpha(.65f);exit.setOnClickListener(v->changeMode(0));root.addView(exit,new FrameLayout.LayoutParams(dp(56),dp(48),Gravity.TOP|Gravity.RIGHT));exit.setVisibility(View.GONE);setContentView(root);
-  worker.scheduleAtFixedRate(()->{try{Session s=session;if(s==null||!active||!armed){actualSteering=actualThrottle=0;return;}if(mode==1)return;if(mode==2&&(gamepadId<0||android.os.SystemClock.elapsedRealtime()-gamepadEvent>250)){disarm();return;}actualSteering=steering*steerMax;actualThrottle=rampGas(actualThrottle,gas(throttle));s.driveAxes(actualSteering,actualThrottle);}catch(Exception e){
+  worker.scheduleAtFixedRate(()->{try{Session s=session;if(s==null||!active||!armed){actualSteering=actualThrottle=0;return;}if(mode==1)return;if(!new org.json.JSONObject(s.statsJSON()).optBoolean("Armed")){disarm();return;}if(mode==2&&(gamepadId<0||android.os.SystemClock.elapsedRealtime()-gamepadEvent>250)){disarm();return;}if(steering==0 && throttle==0){actualSteering=actualThrottle=0;}actualSteering=steering*steerMax;actualThrottle=rampGas(actualThrottle,gas(throttle));s.driveAxes(actualSteering,actualThrottle);}catch(Exception e){
         Log.e("LHCar", "SAFE: worker exception", e);
         disarm();
     }},0,70,TimeUnit.MILLISECONDS);
-  worker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");if(!a){
-        if(armed){
-            Log.w("LHCar", "SAFE: Go SDK: "+json);
-        }
-        armed=false;
-        steering=throttle=0;
-    }Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null)bitmap=BitmapFactory.decodeByteArray(data,0,data.length);}final Bitmap frame=bitmap;ui.post(()->{if(session!=s||!active)return;if(frame!=null)image.setImageBitmap(frame);armButton.setEnabled(mode!=1&&!a&&n>0);status.setText("Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?"ARMED":"SAFE")+" | "+j.optString("Error",""));});}catch(Exception e){
+  videoWorker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null)bitmap=BitmapFactory.decodeByteArray(data,0,data.length);}final Bitmap frame=bitmap;ui.post(()->{if(session!=s||!active)return;if(frame!=null)image.setImageBitmap(frame);armButton.setEnabled(mode!=1&&!a&&n>0);status.setText("Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?(j.optBoolean("VideoBlocked")?"VIDEO STALE":"ARMED"):"SAFE")+" | "+j.optString("Error",""));});}catch(Exception e){
         Log.e("LHCar", "SAFE: worker exception", e);
         disarm();
     }},0,50,TimeUnit.MILLISECONDS);
@@ -109,5 +104,5 @@ public class MainActivity extends Activity {
  private void disconnect(){++generation;disarm();worker.execute(this::closeSession);image.setImageDrawable(null);status.setText(tr("Disconnected","Отключено"));}
  @Override protected void onResume(){super.onResume();active=true;}
  @Override protected void onPause(){active=false;disconnect();super.onPause();}
- @Override protected void onDestroy(){worker.shutdown();super.onDestroy();}
+ @Override protected void onDestroy(){videoWorker.shutdownNow();worker.shutdown();super.onDestroy();}
 }

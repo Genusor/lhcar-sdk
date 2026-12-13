@@ -15,7 +15,7 @@ func (s *Session) Arm(on bool)                     { s.c.Arm(on) }
 func (s *Session) Drive(direction string)          { s.c.Drive(direction) }
 func (s *Session) JPEG() []byte                    { f, _ := s.c.Snapshot(); return f }
 func (s *Session) StatsJSON() string {
-	_, v := s.c.Snapshot()
+	v := s.c.Statistics()
 	b, _ := json.Marshal(v)
 	return string(b)
 }
