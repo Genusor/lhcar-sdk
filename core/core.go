@@ -56,69 +56,161 @@ func AxesPacket(steering, throttle float64) []byte {
 	return p
 }
 
+type partial struct {
+	parts      map[int][]byte
+	last, size int
+}
 type Assembler struct {
-	id           byte
-	active, done bool
-	parts        map[int][]byte
-	last         int
-	Dropped      uint64
+	active                                                                                                                                bool
+	newest                                                                                                                                byte
+	lastPacket                                                                                                                            time.Time
+	slots                                                                                                                                 map[byte]*partial
+	finished                                                                                                                              map[byte]bool
+	published                                                                                                                             bool
+	publishedID                                                                                                                           byte
+	Dropped, Duplicates, Late                                                                                                             uint64
+	IncompleteFrames, MissingFragments, UnknownTailFrames, InvalidJPEG, OversizeFrames, InvalidPackets, SkippedFrameIDs, SupersededFrames uint64
+}
+
+// discard counts only known missing indices; without a final fragment the tail is unknown.
+func (a *Assembler) discard(f *partial) {
+	a.Dropped++
+	a.IncompleteFrames++
+	end := f.last
+	if end == 0 {
+		a.UnknownTailFrames++
+		for n := range f.parts {
+			if n > end {
+				end = n
+			}
+		}
+	}
+	for n := 1; n <= end; n++ {
+		if _, ok := f.parts[n]; !ok {
+			a.MissingFragments++
+		}
+	}
 }
 
 func (a *Assembler) Push(p []byte) []byte {
 	if len(p) < 4 || p[1] > 1 {
+		a.InvalidPackets++
 		return nil
 	}
 	n := int(binary.LittleEndian.Uint16(p[2:4]))
 	if n < 1 || n > 1024 {
+		a.InvalidPackets++
 		return nil
 	}
-	if !a.active || a.id != p[0] {
-		if a.active && !a.done {
-			a.Dropped++
+	now := time.Now()
+	id := p[0]
+	if !a.active || now.Sub(a.lastPacket) > time.Second {
+		for _, f := range a.slots {
+			a.discard(f)
 		}
 		a.active = true
-		a.id = p[0]
-		a.done = false
-		a.last = 0
-		a.parts = make(map[int][]byte)
+		a.newest = id
+		a.slots = make(map[byte]*partial)
+		a.finished = make(map[byte]bool)
+		a.published = false
 	}
-	if a.done {
+	a.lastPacket = now
+	if d := int8(id - a.newest); d > 0 {
+		if d > 1 {
+			a.SkippedFrameIDs += uint64(d - 1)
+		}
+		a.newest = id
+	}
+	for k := range a.slots {
+		if uint8(a.newest-k) >= 4 {
+			a.discard(a.slots[k])
+			delete(a.slots, k)
+		}
+	}
+	for k := range a.finished {
+		if uint8(a.newest-k) >= 4 {
+			delete(a.finished, k)
+		}
+	}
+	if uint8(a.newest-id) >= 4 {
+		a.Late++
+		return nil
+	}
+	if a.finished[id] {
+		a.Duplicates++
+		return nil
+	}
+	f := a.slots[id]
+	if f == nil {
+		f = &partial{parts: make(map[int][]byte)}
+		a.slots[id] = f
+	}
+	if _, ok := f.parts[n]; ok {
+		a.Duplicates++
 		return nil
 	}
 	q := bytes.Clone(p[4:])
 	if len(q) > 0 {
 		q[((3<<uint(p[2]%16))+27)%len(q)] ^= 27
 	}
-	a.parts[n] = q
+	f.parts[n] = q
+	f.size += len(q)
 	if p[1] == 1 {
-		a.last = n
+		f.last = n
 	}
-	if a.last == 0 {
-		return nil
-	}
-	var out []byte
-	for i := 1; i <= a.last; i++ {
-		v, ok := a.parts[i]
-		if !ok {
-			return nil
-		}
-		out = append(out, v...)
-	}
-	a.done = true
-	a.parts = nil
-	end := bytes.LastIndex(out, []byte{255, 217})
-	if !bytes.HasPrefix(out, []byte{255, 216}) || end < 2 {
+	if f.size > 2*1024*1024 {
+		a.OversizeFrames++
+		delete(a.slots, id)
+		a.finished[id] = true
 		a.Dropped++
 		return nil
 	}
+	if f.last == 0 || len(f.parts) < f.last {
+		return nil
+	}
+	for i := 1; i <= f.last; i++ {
+		if _, ok := f.parts[i]; !ok {
+			return nil
+		}
+	}
+	out := make([]byte, 0, f.size)
+	for i := 1; i <= f.last; i++ {
+		out = append(out, f.parts[i]...)
+	}
+	delete(a.slots, id)
+	a.finished[id] = true
+	end := bytes.LastIndex(out, []byte{255, 217})
+	if !bytes.HasPrefix(out, []byte{255, 216}) || end < 2 {
+		a.InvalidJPEG++
+		a.Dropped++
+		return nil
+	}
+	if a.published && int8(id-a.publishedID) <= 0 {
+		a.SupersededFrames++
+		a.Late++
+		return nil
+	}
+	a.published = true
+	a.publishedID = id
 	return out[:end+2]
 }
 
 type Stats struct {
-	Frames, Dropped, Packets, Bytes uint64
-	LastFrame                       time.Time
-	Error                           string
-	Armed                           bool
+	ControlError, LastControlError         string
+	ControlErrors                          uint64
+	LastControlSuccess, LastControlFailure time.Time
+	ControlReady                           bool
+
+	Frames, Dropped, Packets, Bytes                                                                                                       uint64
+	LastFrame                                                                                                                             time.Time
+	Error                                                                                                                                 string
+	Armed                                                                                                                                 bool
+	VideoBlocked                                                                                                                          bool
+	Duplicates, Late                                                                                                                      uint64
+	BufferError                                                                                                                           string
+	MaxFrameGapMs                                                                                                                         int64
+	FrameAgeMs                                                                                                                            int64
+	IncompleteFrames, MissingFragments, UnknownTailFrames, InvalidJPEG, OversizeFrames, InvalidPackets, SkippedFrameIDs, SupersededFrames uint64
 }
 type Client struct {
 	mu                 sync.Mutex
@@ -140,10 +232,52 @@ func (c *Client) Snapshot() ([]byte, Stats) {
 	defer c.mu.Unlock()
 	return bytes.Clone(c.frame), c.stats
 }
+func (c *Client) Statistics() Stats {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	s := c.stats
+	s.FrameAgeMs = -1
+	if !s.LastFrame.IsZero() {
+		s.FrameAgeMs = time.Since(s.LastFrame).Milliseconds()
+	}
+	return s
+}
+func (c *Client) gate(now time.Time) {
+	if !c.stats.Armed {
+		return
+	}
+	age := now.Sub(c.stats.LastFrame)
+	if age > 500*time.Millisecond {
+		c.stats.VideoBlocked = true
+		c.direction = "neutral"
+		c.steering, c.throttle = 0, 0
+		c.deadline = time.Time{}
+		c.stats.Error = "Video stale: return sticks to neutral"
+	}
+	if age > 2*time.Second {
+		c.stats.Armed = false
+		c.stats.Error = "Video watchdog: frame timeout"
+	}
+}
+func (c *Client) accept(neutral bool) bool {
+	c.gate(time.Now())
+	if !c.stats.Armed {
+		return false
+	}
+	if c.stats.VideoBlocked {
+		if neutral && time.Since(c.stats.LastFrame) <= 500*time.Millisecond {
+			c.stats.VideoBlocked = false
+			c.stats.Error = ""
+		}
+		return false
+	}
+	return true
+}
 func (c *Client) Arm(on bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.stats.Armed = on && !c.videoOnly && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
+	c.stats.Armed = on && c.stats.ControlReady && !c.videoOnly && c.running && !c.stats.LastFrame.IsZero() && time.Since(c.stats.LastFrame) <= 500*time.Millisecond
+	c.stats.VideoBlocked = false
 	c.direction = "neutral"
 	c.analog = false
 	c.steering, c.throttle = 0, 0
@@ -161,7 +295,7 @@ func (c *Client) Drive(d string) {
 	default:
 		d = "neutral"
 	}
-	if c.stats.Armed {
+	if c.accept(d == "neutral") {
 		c.direction = d
 		c.analog = false
 		c.deadline = time.Now().Add(250 * time.Millisecond)
@@ -172,16 +306,19 @@ func (c *Client) Drive(d string) {
 func (c *Client) DriveAxes(steering, throttle float64) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.stats.Armed {
+	if c.accept(steering == 0 && throttle == 0) {
 		c.analog = true
 		c.steering = steering
 		c.throttle = throttle
 		c.deadline = time.Now().Add(250 * time.Millisecond)
 	}
 }
-func (c *Client) Start(host, source string) error          { return c.start(host, source, false) }
-func (c *Client) StartVideoOnly(host, source string) error { return c.start(host, source, true) }
-func (c *Client) start(host, source string, videoOnly bool) error {
+func (c *Client) Start(host, source string) error          { return c.start(host, source, false, 0) }
+func (c *Client) StartVideoOnly(host, source string) error { return c.start(host, source, true, 0) }
+func (c *Client) StartOnNetwork(host, source string, videoOnly bool, handle int64) error {
+	return c.start(host, source, videoOnly, handle)
+}
+func (c *Client) start(host, source string, videoOnly bool, handle int64) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.running {
@@ -200,7 +337,15 @@ func (c *Client) start(host, source string, videoOnly bool) error {
 		if e != nil {
 			return nil, e
 		}
-		return net.DialUDP("udp4", local, r)
+		if handle == 0 {
+			return net.DialUDP("udp4", local, r)
+		}
+		d := net.Dialer{LocalAddr: local, Control: networkControl(handle)}
+		conn, err := d.Dial("udp4", r.String())
+		if err != nil {
+			return nil, err
+		}
+		return conn.(*net.UDPConn), nil
 	}
 	var ctrl *net.UDPConn
 	if !videoOnly {
@@ -217,14 +362,18 @@ func (c *Client) start(host, source string, videoOnly bool) error {
 		}
 		return e
 	}
-	video.SetReadBuffer(4 * 1024 * 1024)
+	bufferErr := video.SetReadBuffer(4 * 1024 * 1024)
 	ctx, cancel := context.WithCancel(context.Background())
 	c.cancel = cancel
 	c.done = make(chan struct{})
 	c.running = true
 	c.videoOnly = videoOnly
 	c.stats = Stats{}
+	if bufferErr != nil {
+		c.stats.BufferError = bufferErr.Error()
+	}
 	c.frame = nil
+	c.stats.VideoBlocked = false
 	c.direction = "neutral"
 	c.analog = false
 	c.steering, c.throttle = 0, 0
@@ -284,18 +433,27 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 					if c.analog {
 						packet = AxesPacket(c.steering, c.throttle)
 					}
-					if !c.stats.Armed || time.Now().After(c.deadline) || time.Since(c.stats.LastFrame) > 500*time.Millisecond {
+					c.gate(time.Now())
+					if !c.stats.Armed || c.stats.VideoBlocked || time.Now().After(c.deadline) {
 						packet = Packet("neutral")
-						if c.stats.Armed && time.Since(c.stats.LastFrame) > 500*time.Millisecond {
-							c.stats.Armed = false
-							c.stats.Error = "Video watchdog: frame timeout"
-						}
 					}
+
 					ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 					_, e := ctrl.Write(packet)
 					if e != nil {
-						c.stats.Error = e.Error()
+						c.stats.ControlError = e.Error()
+						c.stats.LastControlError = e.Error()
+						c.stats.ControlErrors++
+						c.stats.LastControlFailure = time.Now()
+						c.stats.ControlReady = false
 						c.stats.Armed = false
+						c.direction = "neutral"
+						c.steering, c.throttle = 0, 0
+						c.deadline = time.Time{}
+					} else {
+						c.stats.ControlError = ""
+						c.stats.LastControlSuccess = time.Now()
+						c.stats.ControlReady = true
 					}
 					c.mu.Unlock()
 				}
@@ -310,8 +468,10 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 		n, e := video.Read(buf)
 		if e != nil {
 			c.mu.Lock()
-			c.stats.Error = e.Error()
-			c.stats.Armed = false
+			c.gate(time.Now())
+			if !c.stats.Armed && c.stats.Error == "" {
+				c.stats.Error = e.Error()
+			}
 			c.mu.Unlock()
 			if ctx.Err() == nil {
 				video.Write([]byte{0x20, 0x36, 1})
@@ -327,10 +487,30 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 		c.stats.Packets++
 		c.stats.Bytes += uint64(n)
 		c.stats.Dropped = a.Dropped
+		c.stats.Duplicates = a.Duplicates
+		c.stats.Late = a.Late
+		c.stats.IncompleteFrames = a.IncompleteFrames
+		c.stats.MissingFragments = a.MissingFragments
+		c.stats.UnknownTailFrames = a.UnknownTailFrames
+		c.stats.InvalidJPEG = a.InvalidJPEG
+		c.stats.OversizeFrames = a.OversizeFrames
+		c.stats.InvalidPackets = a.InvalidPackets
+		c.stats.SkippedFrameIDs = a.SkippedFrameIDs
+		c.stats.SupersededFrames = a.SupersededFrames
 		if f != nil {
 			c.frame = f
 			c.stats.Frames++
-			c.stats.LastFrame = time.Now()
+			now := time.Now()
+			if !c.stats.LastFrame.IsZero() {
+				gap := now.Sub(c.stats.LastFrame).Milliseconds()
+				if gap > c.stats.MaxFrameGapMs {
+					c.stats.MaxFrameGapMs = gap
+				}
+			}
+			c.stats.LastFrame = now
+			if !c.stats.Armed {
+				c.stats.Error = ""
+			}
 		}
 		c.mu.Unlock()
 	}

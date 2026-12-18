@@ -15,7 +15,7 @@ func (s *Session) Arm(on bool)                     { s.c.Arm(on) }
 func (s *Session) Drive(direction string)          { s.c.Drive(direction) }
 func (s *Session) JPEG() []byte                    { f, _ := s.c.Snapshot(); return f }
 func (s *Session) StatsJSON() string {
-	_, v := s.c.Snapshot()
+	v := s.c.Statistics()
 	b, _ := json.Marshal(v)
 	return string(b)
 }
@@ -23,3 +23,7 @@ func (s *Session) StatsJSON() string {
 func (s *Session) DriveAxes(steering, throttle float64) { s.c.DriveAxes(steering, throttle) }
 
 func (s *Session) StartVideoOnly(host, source string) error { return s.c.StartVideoOnly(host, source) }
+
+func (s *Session) StartOnNetwork(host, source string, videoOnly bool, handle int64) error {
+	return s.c.StartOnNetwork(host, source, videoOnly, handle)
+}
