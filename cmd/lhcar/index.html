@@ -1,1 +1,174 @@
-<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LHCar FPV</title><style>body{background:#111827;color:#eee;font:16px system-ui;max-width:900px;margin:auto;padding:16px}img{width:100%;max-height:65vh;object-fit:contain;background:#000}button,a{padding:15px;margin:4px;color:white;background:#374151;border:0;border-radius:8px;touch-action:none}button:active{background:#2563eb}.stop{background:#b91c1c}pre{white-space:pre-wrap}section{text-align:center}</style><h1>LHCar FPV</h1><img src="/stream" alt="Камера"><pre id="stats">Ожидание видео</pre><section><button id="arm">Разрешить управление</button><button class="stop" id="stop">СТОП</button><a href="/snapshot" download="lhcar.jpg">Снимок</a><br><button data-d="forward">↑ W</button><br><button data-d="left">← A</button><button data-d="backward">↓ S</button><button data-d="right">→ D</button><p>WASD / стрелки / геймпад (удерживай RB). Только одно направление за раз.</p></section><script>let armed=false,keys=new Set(),touch='neutral',busy=false,prev=0;const map={w:'forward',s:'backward',a:'left',d:'right',ArrowUp:'forward',ArrowDown:'backward',ArrowLeft:'left',ArrowRight:'right'};async function send(Action){return fetch('/control',{method:'POST',headers:{'Content-Type':'application/json','X-LHCar':'1'},body:JSON.stringify({Action})})}function stop(){armed=false;keys.clear();touch='neutral';send('stop').catch(()=>{})}document.querySelector('#arm').onclick=async()=>{if((await send('arm')).ok)armed=true};document.querySelector('#stop').onclick=stop;onkeydown=e=>{if(e.key===' '){e.preventDefault();stop()}if(map[e.key]){e.preventDefault();keys.add(e.key)}};onkeyup=e=>keys.delete(e.key);onblur=stop;document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});document.querySelectorAll('[data-d]').forEach(b=>{b.onpointerdown=e=>{b.setPointerCapture(e.pointerId);touch=b.dataset.d};b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>touch='neutral'});setInterval(async()=>{if(!armed||busy)return;let d=touch;if(keys.size)d=map[[...keys].at(-1)];let g=navigator.getGamepads?.()[0];if(g?.buttons[5]?.pressed){let x=g.axes[0],y=g.axes[1];d=Math.max(Math.abs(x),Math.abs(y))<.4?'neutral':Math.abs(x)>Math.abs(y)?(x>0?'right':'left'):(y>0?'backward':'forward')}busy=true;try{await send(d)}catch{stop()}finally{busy=false}},70);setInterval(async()=>{try{let s=await(await fetch('/stats')).json();document.querySelector('#stats').textContent=`FPS: ${s.Frames-prev} | Кадры: ${s.Frames} | Потери: ${s.Dropped}\n${s.Armed?'Управление разрешено':'Управление заблокировано'} ${s.Error||''}`;prev=s.Frames;if(!s.Armed)armed=false}catch{stop()}},1000)</script></html>
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>LHCar FPV Desktop</title>
+<style>
+:root{color-scheme:dark;--bg:#0d0e18;--panel:#171927;--border:#2e3145;--text:#f1f0f8;--muted:#a6a7bb;--accent:#a788f3;--green:#73deb0;--red:#ff7f86}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px system-ui,sans-serif;min-height:100vh}
+main{max-width:1450px;margin:auto;padding:20px;display:grid;gap:14px}
+header{display:flex;align-items:center;gap:14px;flex-wrap:wrap}h1{font-size:22px;letter-spacing:-.03em;margin:0}h1 span{color:var(--accent)}.grow{flex:1}
+button,a,input{font:inherit}button,a.action{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--border);border-radius:10px;padding:11px 15px;background:#23263a;color:var(--text);text-decoration:none;cursor:pointer;min-height:43px;touch-action:none}
+button:hover,a.action:hover{border-color:var(--accent)}button:active{background:#53507c}button:disabled,a.disabled{opacity:.42;cursor:default;pointer-events:none}
+.primary{background:#453276;border-color:#785bb7}.danger{background:#49242f;border-color:#95434e}.safe{color:var(--green)}.warn{color:var(--red)}
+.panel{border:1px solid var(--border);background:var(--panel);border-radius:14px;padding:14px;display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+label{color:var(--muted);font-size:12px;display:grid;gap:5px}input[type=text]{min-width:0;width:180px;border:1px solid var(--border);border-radius:8px;background:#10121f;color:var(--text);padding:10px}label.check{display:flex;align-items:center;gap:6px;font-size:14px;padding-top:15px}input[type=checkbox]{accent-color:var(--accent);width:18px;height:18px}
+.state{padding:7px 12px;border:1px solid var(--border);border-radius:20px;color:var(--muted);font-size:13px;font-weight:650;white-space:nowrap}.state.good{color:var(--green);border-color:#326851}.state.bad{color:var(--red);border-color:#763a42}
+.viewer{position:relative;background:#030406;border:1px solid var(--border);border-radius:16px;overflow:hidden;min-height:300px;height:clamp(300px,54vh,780px);display:grid;place-items:center}
+.viewer img{display:block;width:100%;height:100%;object-fit:contain;position:absolute;inset:0}.viewer img:not([src]){display:none}
+.overlay{position:absolute;inset:0;background:#030406bb;display:grid;place-content:center;text-align:center;padding:20px;color:var(--muted);gap:8px}.overlay[hidden]{display:none}
+.overlay strong{color:var(--text);font-size:20px}.viewer:fullscreen{height:100%;border:0;border-radius:0}
+.telemetry{position:absolute;left:12px;top:12px;background:#0d101ccc;border:1px solid #ffffff20;border-radius:9px;padding:8px 11px;font-size:13px;font-variant-numeric:tabular-nums;color:#e8e8f7}
+.viewer-actions{position:absolute;right:12px;top:12px;display:flex;gap:6px}
+.drive{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:20px}.pad{display:grid;grid-template-columns:repeat(3,62px);gap:5px;justify-content:center}.pad button{font-weight:bold;font-size:18px;padding:8px;height:48px}.pad .up{grid-column:2}.pad .left{grid-column:1;grid-row:2}.pad .down{grid-column:2;grid-row:2}.pad .right{grid-column:3;grid-row:2}
+.info{color:var(--muted);line-height:1.55}.right-block{justify-self:end;text-align:right}.actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.note{min-height:20px;color:var(--muted);font-size:13px;margin:0;overflow-wrap:anywhere}
+@media(max-width:720px){main{padding:10px}.drive{grid-template-columns:1fr;gap:8px}.right-block{justify-self:start;text-align:left}.viewer{height:50vh}.panel{padding:10px}.viewer-actions button{padding:8px}input[type=text]{width:145px}}
+</style>
+</head>
+<body>
+<main>
+<header><h1><span>LHCar</span> FPV Desktop</h1><span id="state" class="state">Отключено</span><div class="grow"></div><button id="exit">Выход</button></header>
+<div class="panel">
+  <label>IP машинки / симулятора<input id="host" type="text" value="192.168.18.1" spellcheck="false" autocomplete="off"></label>
+  <label>Локальный IP (необязательно)<input id="source" type="text" placeholder="Автоматически" spellcheck="false" autocomplete="off"></label>
+  <div class="actions"><button id="car">Машинка</button><button id="sim">Симулятор</button></div>
+  <label class="check"><input id="videoOnly" type="checkbox">Только камера</label>
+  <div class="grow"></div><button id="connect" class="primary">Подключить</button>
+</div>
+<section class="viewer" id="viewer" aria-label="FPV камера">
+  <img id="image" alt="FPV камера">
+  <div id="overlay" class="overlay"><strong id="overlayTitle">Нет соединения</strong><span id="overlayText">Подключитесь к Wi-Fi машинки и нажмите «Подключить».</span></div>
+  <div class="telemetry" id="telemetry">— FPS · — кадров · — потерь</div>
+  <div class="viewer-actions"><a class="action disabled" id="photo" href="/snapshot" download="lhcar.jpg">Фото</a><button id="fullscreen">На весь экран</button></div>
+</section>
+<section class="panel drive">
+  <div><div class="actions"><button id="arm" class="primary" disabled>СТАРТ</button><button id="stop" class="danger" disabled>СТОП</button><button id="speed" disabled>Медленно</button></div><p class="note" id="message" aria-live="polite"></p></div>
+  <div class="pad" aria-label="Направления">
+    <button class="up" data-dir="forward" disabled aria-label="Вперёд">↑</button>
+    <button class="left" data-dir="left" disabled aria-label="Влево">←</button>
+    <button class="down" data-dir="backward" disabled aria-label="Назад">↓</button>
+    <button class="right" data-dir="right" disabled aria-label="Вправо">→</button>
+  </div>
+  <div class="right-block info"><strong>WASD / стрелки</strong><br>Пробел — СТОП<br>Геймпад — удерживать RB<br>Первый тест — с поднятыми колёсами.</div>
+</section>
+</main>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+let info=null,localArmed=false,armAttempt=0,keys=new Set(),touch='neutral',busy=false,changing=false,polling=false,closed=false,previous=null,fps=0,lastPoll=0;
+const directions={w:'forward',s:'backward',a:'left',d:'right',ArrowUp:'forward',ArrowDown:'backward',ArrowLeft:'left',ArrowRight:'right'};
+const norm=k=>k.length===1?k.toLowerCase():k;
+const msg=s=>{$('message').textContent=s||''};
+function clearMotion(){keys.clear();touch='neutral';localArmed=false;armAttempt++}
+async function post(path,data={},keepalive=false){
+  const r=await fetch(path,{method:'POST',headers:{'Content-Type':'application/json','X-LHCar':'1'},body:JSON.stringify(data),keepalive});
+  if(!r.ok)throw Error((await r.text()).trim()||'Ошибка запроса');
+}
+async function cmd(Action,extra={},keepalive=false){if(!info?.Connected)throw Error('Нет соединения');return post('/control',{Action,Session:info.Session,...extra},keepalive)}
+function stop(){
+  clearMotion();
+  if(info?.Connected)cmd('stop',{},true).catch(()=>{});
+  render();
+}
+function render(){
+  const connected=!!info?.Connected,fresh=connected&&info.FrameAgeMs>=0&&info.FrameAgeMs<=500;
+  const blocked=!!info?.VideoBlocked, armed=!!info?.Armed&&localArmed;
+  const viewerOnly=!!info?.VideoOnly;
+  $('state').textContent=!connected?'Отключено':blocked?'VIDEO BLOCKED':!fresh?'Ожидание видео':viewerOnly?'FPV':armed?'ARMED':'SAFE';
+  $('state').className='state '+(connected?(fresh?(armed?'good':''): 'bad'):'');
+  $('connect').textContent=connected?'Отключить':'Подключить';$('connect').disabled=changing||closed||!info;
+  for(const id of ['host','source','car','sim','videoOnly'])$(id).disabled=connected||changing||closed||!info;
+  $('arm').disabled=changing||!connected||!fresh||!info.ControlReady||viewerOnly||!!info.Armed;
+  $('stop').disabled=!connected||viewerOnly;
+  $('speed').disabled=changing||!connected||viewerOnly||!!info.Armed;
+  $('speed').textContent=info?.FastMode?'Быстро':'Медленно';
+  $('photo').classList.toggle('disabled',!fresh);
+  document.querySelectorAll('[data-dir]').forEach(x=>x.disabled=!armed);
+  $('overlay').hidden=fresh;
+  $('overlayTitle').textContent=connected?'Ожидание свежего видео':'Нет соединения';
+  $('overlayText').textContent=connected?(info?.Error||'Проверьте Wi-Fi и VPN.'):'Подключитесь к Wi-Fi машинки и нажмите «Подключить».';
+  if(fresh&&!$('image').hasAttribute('src'))$('image').src='/stream';
+  if(!connected&&$('image').hasAttribute('src'))$('image').removeAttribute('src');
+  $('telemetry').textContent=connected?`${fps.toFixed(1)} FPS · ${info.Frames} кадров · ${info.Dropped} потерь · ${Math.max(0,info.FrameAgeMs)} мс`:'— FPS · — кадров · — потерь';
+}
+async function poll(){
+  if(polling||closed)return;
+  polling=true;
+  try{
+    const r=await fetch('/stats',{cache:'no-store'});if(!r.ok)throw Error('Сервер недоступен');
+    const next=await r.json(), now=performance.now();
+    if(!info||next.Session!==info.Session){
+      clearMotion();previous=null;fps=0;$('image').removeAttribute('src');
+      if(!info){$('host').value=next.Host;$('source').value=next.Source;$('videoOnly').checked=next.VideoOnly}
+    }
+    if(previous!==null&&now-lastPoll>=900){fps=Math.max(0,(next.Frames-previous)*1000/(now-lastPoll));previous=next.Frames;lastPoll=now}
+    if(previous===null){previous=next.Frames;lastPoll=now}
+    info=next;
+    if(!next.Armed&&localArmed)clearMotion();
+    render();
+  }catch(e){if(localArmed)stop();info=null;render();msg('Локальный клиент недоступен. Запустите программу снова.')}
+  finally{polling=false}
+}
+$('car').onclick=()=>{$('host').value='192.168.18.1';$('source').value='';};
+$('sim').onclick=()=>{$('host').value='127.0.0.1';$('source').value='';};
+$('connect').onclick=async()=>{
+  if(changing)return;changing=true;clearMotion();render();msg('');
+  try{
+    if(info?.Connected){await cmd('stop').catch(()=>{});await post('/disconnect')}
+    else await post('/connect',{Host:$('host').value.trim(),Source:$('source').value.trim(),VideoOnly:$('videoOnly').checked});
+    await poll();
+  }catch(e){msg(e.message)}
+  finally{changing=false;render()}
+};
+$('arm').onclick=async()=>{
+  if(changing)return;changing=true;keys.clear();touch='neutral';const attempt=++armAttempt;render();msg('');
+  try{
+    await cmd('arm');
+    if(attempt!==armAttempt){await cmd('stop').catch(()=>{});return}
+    localArmed=true;await poll();
+  }catch(e){clearMotion();msg(e.message)}
+  finally{changing=false;render()}
+};
+$('stop').onclick=stop;
+$('speed').onclick=async()=>{
+  if(changing)return;changing=true;clearMotion();render();
+  try{await cmd('speed',{Fast:!info.FastMode});await poll()}
+  catch(e){msg(e.message)}finally{changing=false;render()}
+};
+$('exit').onclick=async()=>{
+  if(changing)return;changing=true;stop();render();
+  try{await post('/exit');closed=true;info=null;render();msg('Программа завершена. Закройте вкладку.')}
+  catch(e){msg(e.message)}finally{changing=false;render()}
+};
+$('fullscreen').onclick=async()=>{
+  try{if(document.fullscreenElement)await document.exitFullscreen();else await $('viewer').requestFullscreen()}
+  catch(e){msg('Полноэкранный режим недоступен в этом браузере')}
+};
+$('image').onerror=()=>{if(info?.Connected){$('image').removeAttribute('src');setTimeout(render,300)}};
+window.addEventListener('keydown',e=>{
+  if(e.target instanceof HTMLInputElement)return;
+  const k=norm(e.key);
+  if(e.key===' '){e.preventDefault();stop();return}
+  if(directions[k]){e.preventDefault();if(localArmed)keys.add(k)}
+});
+window.addEventListener('keyup',e=>keys.delete(norm(e.key)));
+window.addEventListener('blur',stop);
+window.addEventListener('pagehide',stop);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()});
+document.querySelectorAll('[data-dir]').forEach(b=>{
+  b.onpointerdown=e=>{if(!localArmed)return;b.setPointerCapture(e.pointerId);touch=b.dataset.dir};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=()=>{touch='neutral'};
+});
+setInterval(async()=>{
+  if(!localArmed||!info?.Connected||busy||changing||closed)return;
+  let d=touch;if(keys.size)d=directions[[...keys].at(-1)];
+  const g=navigator.getGamepads?.()[0];
+  if(g?.buttons[5]?.pressed){const x=g.axes[0]||0,y=g.axes[1]||0;d=Math.max(Math.abs(x),Math.abs(y))<.4?'neutral':Math.abs(x)>Math.abs(y)?(x>0?'right':'left'):(y>0?'backward':'forward')}
+  busy=true;
+  try{await cmd(d)}catch(e){stop();msg(e.message)}finally{busy=false}
+},70);
+setInterval(poll,200);render();poll();
+</script>
+</body>
+</html>

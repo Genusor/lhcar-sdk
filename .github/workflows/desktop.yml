@@ -1,0 +1,63 @@
+name: Desktop
+
+on:
+  push:
+    paths:
+      - 'cmd/lhcar/**'
+      - 'core/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/package_desktop.py'
+      - 'scripts/desktop_smoke.py'
+      - 'docs/desktop.md'
+      - '.github/workflows/desktop.yml'
+  pull_request:
+    paths:
+      - 'cmd/lhcar/**'
+      - 'core/**'
+      - 'go.mod'
+      - 'go.sum'
+      - 'scripts/package_desktop.py'
+      - 'scripts/desktop_smoke.py'
+      - 'docs/desktop.md'
+      - '.github/workflows/desktop.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Desktop (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: linux-amd64
+            runner: ubuntu-24.04
+          - platform: windows-amd64
+            runner: windows-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.24.x'
+          cache: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test SDK
+        run: go test ./...
+      - name: Vet
+        run: go vet ./...
+      - name: Build, smoke test and package
+        run: python scripts/package_desktop.py --platform ${{ matrix.platform }}
+      - name: Upload desktop package
+        uses: actions/upload-artifact@v4
+        with:
+          name: lhcar-desktop-${{ matrix.platform }}
+          path: dist/desktop/LHCar-FPV-${{ matrix.platform }}*
+          if-no-files-found: error
+          retention-days: 30
