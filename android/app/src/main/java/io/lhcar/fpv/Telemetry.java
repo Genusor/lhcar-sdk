@@ -11,10 +11,12 @@ final class Telemetry {
     private Session session;
     private final java.util.ArrayDeque<String> history=new java.util.ArrayDeque<>();
     private volatile String compact="…";
+    private volatile String fps="— FPS";
     private volatile int qualityColor=0xffffffff;
     private long baseDropped, baseFrames;
     private long displayMaxGap;
     String compact(){return compact;}
+    String fps(){return fps;}
     int qualityColor(){return qualityColor;}
     void reset(){session=null;}
     synchronized String export(){return "LHCar v0.5.5 telemetry (last 600 samples)\n"+android.text.TextUtils.join("\n",history);}
@@ -27,7 +29,7 @@ final class Telemetry {
         long f = j.optLong("Frames"), b = j.optLong("Bytes");
         long p = j.optLong("Packets"), d = j.optLong("Dropped");
         if (session != current || f < frames || b < bytes || p < packets || d < dropped) {
-            session = current; baseDropped=d;baseFrames=f;displayMaxGap=0;compact="…";qualityColor=0xffffffff; presented=shown; time = now; frames = f; bytes = b; packets = p; dropped = d;
+            session = current; baseDropped=d;baseFrames=f;displayMaxGap=0;compact="…";fps="— FPS";qualityColor=0xffffffff; presented=shown; time = now; frames = f; bytes = b; packets = p; dropped = d;
             decodeCount=decodeFailures=decodeNanos=decodeMax=0;
             return "Telemetry: collecting...";
         }
@@ -38,6 +40,7 @@ final class Telemetry {
         double totalLoss=f-baseFrames+d-baseDropped==0?0:100.0*(d-baseDropped)/(f-baseFrames+d-baseDropped);
         long frameAge=j.optLong("FrameAgeMs",-1);
         qualityColor=frameAge<0||frameAge>500||loss>=10?0xffff7777:loss>=1||df/seconds<18?0xffffd166:0xff9be7a2;
+        fps=String.format(Locale.US,"%.0f FPS",df/seconds);
         compact=String.format(Locale.US,"%.1f FPS | Loss %.2f%% | %s",df/seconds,totalLoss,frameAge<0?"—":frameAge+" ms");
         String age = j.optLong("FrameAgeMs", -1) < 0 ? "n/a" : j.optLong("FrameAgeMs") + " ms";
         String state = j.optBoolean("Armed") ? (j.optBoolean("VideoBlocked") ? "BLOCKED" : "ARMED") : "SAFE";

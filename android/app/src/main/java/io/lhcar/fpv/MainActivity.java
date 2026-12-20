@@ -111,7 +111,8 @@ public class MainActivity extends Activity {
  private volatile float minForward=.4f,minReverse=.4f,steerMax=1f,step=.14f;
  private FrameLayout root;
  private LinearLayout bar,controls;
- private Button exit,armButton,recButton,photoButton,connectButton,dualButton,speedButton;
+ private Button armButton,connectButton,speedButton;
+ private ImageButton exit,recButton,photoButton,dualButton,moreButton;
  // Slow is the default for each app launch. Reconnect never re-arms.
  private volatile boolean fastMode;
  private void toggleSpeedMode(){
@@ -129,7 +130,7 @@ public class MainActivity extends Activity {
     String speedLabel=fastMode?tr("Fast","Быстро"):tr("Slow","Медленно");
     if(!speedLabel.contentEquals(speedButton.getText())||speedButton.getContentDescription()==null){
         speedButton.setText(speedLabel);
-        speedButton.setBackground(pill(fastMode?0xcc8b541b:0xcc203247));
+        speedButton.setBackground(pill(fastMode?0xd98b541b:0xb51b2938));
         speedButton.setContentDescription(fastMode?tr("Fast speed. Switch to slow when safe","Быстрый режим. Переключить на медленный в SAFE"):tr("Slow speed. Switch to fast when safe","Медленный режим. Переключить на быстрый в SAFE"));
     }
     speedButton.setEnabled(!armed&&!armPending&&mode!=1);
@@ -143,13 +144,64 @@ public class MainActivity extends Activity {
  private volatile boolean armPending;
  private int pipX=-1,pipY=-1;
  private long phoneSample;
- private void updateButtons(){if(connectButton==null)return;connectButton.setText(wanted?(videoConfirmed?tr("Disconnect","Отключить"):tr("Cancel","Отмена")):tr("Connect","Подключить"));String label=armed||armPending?"STOP":tr("START","СТАРТ");if(!label.contentEquals(armButton.getText())){armButton.setText(label);armButton.setBackground(pill(armed||armPending?0xcc922f39:0xcc203247));}if(armed||armPending)armButton.setEnabled(true);updateSpeedButton();}
- private void updateRec(){recButton.setText(capture.recording()?"■":"");recButton.setCompoundDrawablesWithIntrinsicBounds(0,capture.recording()?0:android.R.drawable.presence_video_online,0,0);recButton.setContentDescription(capture.recording()?"Stop recording":"Record video");}
+ private void updateButtons(){
+    if(connectButton==null||armButton==null)return;
+    String connection=wifiRequestFailed&&wanted?tr("Retry","Повторить"):wanted?(videoConfirmed?tr("Disconnect","Отключить"):tr("Cancel","Отмена")):tr("Connect","Подключить");
+    if(!connection.contentEquals(connectButton.getText()))connectButton.setText(connection);
+    boolean stopping=armed||armPending;
+    String label=stopping?"STOP":tr("START","СТАРТ");
+    if(!label.contentEquals(armButton.getText())){
+        armButton.setText(label);
+        armButton.setBackground(pill(stopping?0xe0a13740:0xd024493b));
+    }
+    if(stopping)armButton.setEnabled(true);
+    updateSpeedButton();
+ }
+ private void describe(View view,String label){
+    view.setContentDescription(label);
+    if(Build.VERSION.SDK_INT>=26)view.setTooltipText(label);
+ }
+ private void updateRec(){
+    if(recButton==null)return;
+    boolean recording=capture.recording()||phoneCapture.recording();
+    recButton.setImageResource(recording?R.drawable.ic_record_stop:R.drawable.ic_capture_video);
+    recButton.setBackground(pill(recording?0xe09b303a:0xb51b2938));
+    describe(recButton,recording?tr("Stop recording","Остановить запись"):tr("Record video","Записать видео"));
+ }
+ private void updateHudVisibility(){
+    bar.setVisibility(mode==1?View.GONE:View.VISIBLE);
+    controls.setVisibility(mode==0?View.VISIBLE:View.GONE);
+    mediaPanel.setVisibility(mode==1?View.GONE:View.VISIBLE);
+    telemetryView.setVisibility(mode!=1&&telemetryEnabled?View.VISIBLE:View.GONE);
+    exit.setVisibility(mode==1?View.VISIBLE:View.GONE);
+ }
+ private void setTelemetryVisible(boolean visible){
+    telemetryEnabled=visible;
+    getPreferences(0).edit().putBoolean("telemetry",visible).apply();
+    updateHudVisibility();
+ }
+ private void showMore(){
+    // Opening a menu must never leave the car moving behind it.
+    disarm();
+    PopupMenu menu=new PopupMenu(this,moreButton);
+    menu.getMenu().add(0,1,0,mode==2?tr("Touch controls","Сенсорные стики"):tr("Gamepad","Геймпад"));
+    menu.getMenu().add(0,2,1,telemetryEnabled?tr("Hide diagnostics","Скрыть диагностику"):tr("Show diagnostics","Показать диагностику"));
+    menu.getMenu().add(0,3,2,tr("Settings","Настройки"));
+    menu.setOnMenuItemClickListener(item->{
+        switch(item.getItemId()){
+            case 1: changeMode(mode==2?0:2);return true;
+            case 2: setTelemetryVisible(!telemetryEnabled);return true;
+            case 3: settings();return true;
+            default:return false;
+        }
+    });
+    menu.show();
+ }
  private void stopRecording(){capture.stop();phoneCapture.stop();}
  private void dualDialog(){disarm();if(capture.recording()||phoneCapture.recording()){Toast.makeText(this,tr("Stop recording first","Сначала остановите запись"),Toast.LENGTH_SHORT).show();return;}new android.app.AlertDialog.Builder(this).setTitle("Dual Camera").setItems(new String[]{"FPV", "FPV + Phone PiP", "Split screen", "Phone + FPV PiP",tr("Switch phone camera","Переключить камеру телефона")},(d,i)->{if(i==4){frontCamera=!frontCamera;if(dualMode!=0)setDual(dualMode);}else setDual(i);}).show();}
  private void setDual(int m){if(m!=0&&checkSelfPermission(android.Manifest.permission.CAMERA)!=android.content.pm.PackageManager.PERMISSION_GRANTED){pendingDual=m;cameraPermissionPending=true;requestPermissions(new String[]{android.Manifest.permission.CAMERA},43);return;}dualMode=m;phoneFrame=null;phoneCamera.stop();phoneView.setVisibility(m==0?View.GONE:View.VISIBLE);layoutDual();if(m!=0)phoneCamera.start(frontCamera);dualButton.setAlpha(m==0?.7f:1f);}
  private int pendingDual;
- private void layoutDual(){int w=root.getWidth(),h=root.getHeight();if(w==0||h==0)return;FrameLayout.LayoutParams a=new FrameLayout.LayoutParams(-1,-1),b=new FrameLayout.LayoutParams(dp(160),dp(100),Gravity.TOP|Gravity.RIGHT);b.topMargin=dp(90);b.rightMargin=dp(12);if(dualMode==2){a.width=w/2;b=new FrameLayout.LayoutParams(w-w/2,h,Gravity.RIGHT);}else if(dualMode==3){a=new FrameLayout.LayoutParams(dp(160),dp(100),Gravity.TOP|Gravity.RIGHT);a.topMargin=dp(90);a.rightMargin=dp(12);b=new FrameLayout.LayoutParams(-1,-1);}image.setTranslationX(0);image.setTranslationY(0);phoneView.setTranslationX(0);phoneView.setTranslationY(0);if(pipX>=0&&(dualMode==1||dualMode==3)){FrameLayout.LayoutParams pip=dualMode==1?b:a;pip.gravity=Gravity.TOP|Gravity.LEFT;pip.leftMargin=Math.max(0,Math.min(w-pip.width,pipX));pip.topMargin=Math.max(0,Math.min(h-pip.height,pipY));pip.rightMargin=0;}image.setLayoutParams(a);phoneView.setLayoutParams(b);if(dualMode==3)image.bringToFront();else phoneView.bringToFront();bar.bringToFront();controls.bringToFront();mediaPanel.bringToFront();telemetryView.bringToFront();connectionOverlay.bringToFront();bar.bringToFront();controls.bringToFront();mediaPanel.bringToFront();telemetryView.bringToFront();exit.bringToFront();}
+ private void layoutDual(){int w=root.getWidth(),h=root.getHeight();if(w==0||h==0)return;FrameLayout.LayoutParams a=new FrameLayout.LayoutParams(-1,-1),b=new FrameLayout.LayoutParams(dp(160),dp(100),Gravity.TOP|Gravity.RIGHT);b.topMargin=dp(64);b.rightMargin=dp(12);if(dualMode==2){a.width=w/2;b=new FrameLayout.LayoutParams(w-w/2,h,Gravity.RIGHT);}else if(dualMode==3){a=new FrameLayout.LayoutParams(dp(160),dp(100),Gravity.TOP|Gravity.RIGHT);a.topMargin=dp(64);a.rightMargin=dp(12);b=new FrameLayout.LayoutParams(-1,-1);}image.setTranslationX(0);image.setTranslationY(0);phoneView.setTranslationX(0);phoneView.setTranslationY(0);if(pipX>=0&&(dualMode==1||dualMode==3)){FrameLayout.LayoutParams pip=dualMode==1?b:a;pip.gravity=Gravity.TOP|Gravity.LEFT;pip.leftMargin=Math.max(0,Math.min(w-pip.width,pipX));pip.topMargin=Math.max(0,Math.min(h-pip.height,pipY));pip.rightMargin=0;}image.setLayoutParams(a);phoneView.setLayoutParams(b);if(dualMode==3)image.bringToFront();else phoneView.bringToFront();bar.bringToFront();controls.bringToFront();mediaPanel.bringToFront();telemetryView.bringToFront();connectionOverlay.bringToFront();bar.bringToFront();controls.bringToFront();mediaPanel.bringToFront();telemetryView.bringToFront();exit.bringToFront();}
  private LinearLayout mediaPanel;
  private void samplePhone(){if(dualMode==0||!phoneView.isAvailable())return;long now=android.os.SystemClock.elapsedRealtime();if(now-phoneSample<100)return;phoneSample=now;if(capture.recording()||phoneCapture.recording()){Bitmap b=phoneView.getBitmap(640,480);if(b!=null){phoneFrame=b;if(phoneCapture.recording())phoneCapture.frame(b);}}}
  private void recordFrame(Bitmap fpv){Bitmap p=phoneFrame;if(dualMode==0||recordLayout==1||p==null){capture.frame(fpv);return;}capture.composite(fpv,p,dualMode);}
@@ -163,7 +215,7 @@ public class MainActivity extends Activity {
  private float gas(float v){return v==0?0:Math.copySign((v>0?minForward:minReverse)+(1-(v>0?minForward:minReverse))*Math.abs(v),v);}
  private float rampGas(float old,float target){if(target==0||old*target<0)return 0;float floor=target>0?minForward:minReverse;if(old==0)return Math.copySign(Math.min(Math.abs(target),floor),target);return old+Math.max(-step,Math.min(step,target-old));}
  private void immersive(){getWindow().getDecorView().setSystemUiVisibility(5894);}
- private void changeMode(int next){if(mode==next)return;disarm();mode=next;gamepadId=-1;bar.setVisibility(next==1?View.GONE:View.VISIBLE);controls.setVisibility(next==0?View.VISIBLE:View.GONE);exit.setVisibility(next==1?View.VISIBLE:View.GONE);connect();}
+ private void changeMode(int next){if(mode==next)return;disarm();mode=next;gamepadId=-1;updateHudVisibility();connect();}
  private void settings(){disarm();LinearLayout panel=new LinearLayout(this);panel.setOrientation(1);panel.setPadding(dp(16),0,dp(16),0);android.content.SharedPreferences prefs=getPreferences(0);
   Button simulatorSetting=new Button(this);
   simulatorSetting.setText(simulation()?"SIM: "+simulatorHost:tr("Simulator / real car","Симулятор / машинка"));
@@ -175,7 +227,7 @@ public class MainActivity extends Activity {
   setting(panel,tr("Acceleration step","Шаг ускорения"),100,Math.round(step*100),v->{step=Math.max(.01f,v/100f);prefs.edit().putFloat("step",step).apply();});
   setting(panel,tr("Stick opacity","Прозрачность стиков"),100,Math.round(controls.getAlpha()*100),v->{controls.setAlpha(Math.max(.15f,v/100f));prefs.edit().putFloat("opacity",controls.getAlpha()).apply();});
   String[] scales={tr("Fill (crop)","Заполнить (обрезка)"),tr("Fit","С пропорциями"),tr("Stretch","Растянуть")};Spinner scale=new Spinner(this);scale.setAdapter(new ArrayAdapter<String>(this,android.R.layout.simple_spinner_dropdown_item,scales));scale.setSelection(prefs.getInt("scale",0));scale.setOnItemSelectedListener(new android.widget.AdapterView.OnItemSelectedListener(){public void onNothingSelected(android.widget.AdapterView<?> p){} public void onItemSelected(android.widget.AdapterView<?> p,View v,int i,long id){image.setScaleType(i==0?ImageView.ScaleType.CENTER_CROP:i==1?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.FIT_XY);prefs.edit().putInt("scale",i).apply();}});panel.addView(scale);
-  Switch diagnostic=new Switch(this);diagnostic.setText(tr("Telemetry overlay","Диагностика видео"));diagnostic.setChecked(telemetryEnabled);diagnostic.setOnCheckedChangeListener((v,on)->{telemetryEnabled=on;telemetryView.setVisibility(on?View.VISIBLE:View.GONE);prefs.edit().putBoolean("telemetry",on).apply();});panel.addView(diagnostic);
+  Switch diagnostic=new Switch(this);diagnostic.setText(tr("Telemetry overlay","Диагностика видео"));diagnostic.setChecked(telemetryEnabled);diagnostic.setOnCheckedChangeListener((v,on)->setTelemetryVisible(on));panel.addView(diagnostic);
   Switch latency=new Switch(this);latency.setText(tr("Wi-Fi Low Latency","Wi-Fi: низкая задержка"));latency.setChecked(lowLatency);latency.setOnCheckedChangeListener((v,on)->{lowLatency=on;prefs.edit().putBoolean("lowLatency",on).apply();worker.execute(this::updateWifiLock);});panel.addView(latency);
   Switch compact=new Switch(this);compact.setText(tr("Compact telemetry","Компактная диагностика"));compact.setChecked(compactTelemetry);compact.setOnCheckedChangeListener((v,on)->{compactTelemetry=on;prefs.edit().putBoolean("compactTelemetry",on).apply();});panel.addView(compact);
   Button reset=new Button(this);reset.setText(tr("Reset session display statistics","Сброс статистики отображения"));reset.setOnClickListener(v->{resetTelemetry.incrementAndGet();telemetryView.setText(tr("Collecting…","Сбор данных…"));});panel.addView(reset);
@@ -263,10 +315,10 @@ public class MainActivity extends Activity {
  @Override public void onCreate(Bundle b){super.onCreate(b);capture=new Capture(this,message->ui.post(()->{if(!isDestroyed()){Toast.makeText(this,message,Toast.LENGTH_SHORT).show();updateRec();}}));phoneCapture=new Capture(this,message->ui.post(()->{if(!isDestroyed())Toast.makeText(this,message,Toast.LENGTH_SHORT).show();}));getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);cm=getSystemService(ConnectivityManager.class);
   immersive();android.content.SharedPreferences prefs=getPreferences(0);recordLayout=prefs.getInt("recordLayout",0);simulatorHost=prefs.getString("simulatorHost","");if(!simulatorHost.isEmpty()&&!localSimulatorHost(simulatorHost))simulatorHost="";minForward=prefs.getFloat("forward",.4f);minReverse=prefs.getFloat("reverse",.4f);steerMax=prefs.getFloat("steer",1f);step=prefs.getFloat("step",.14f);
   root=new FrameLayout(this);root.setBackgroundColor(0xff000000);root.setMotionEventSplittingEnabled(true);
-  image=new ImageView(this);int scale=prefs.getInt("scale",0);image.setScaleType(scale==0?ImageView.ScaleType.CENTER_CROP:scale==1?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.FIT_XY);root.addView(image,new FrameLayout.LayoutParams(-1,-1));phoneView=new TextureView(this);root.addView(phoneView,new FrameLayout.LayoutParams(dp(160),dp(100)));phoneView.setVisibility(View.GONE);phoneCamera=new PhoneCamera(this,phoneView);View.OnTouchListener drag=new View.OnTouchListener(){float x,y;public boolean onTouch(View v,MotionEvent e){if(!((dualMode==1&&v==phoneView)||(dualMode==3&&v==image)))return false;if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getRawX()-v.getX();y=e.getRawY()-v.getY();return true;}if(e.getActionMasked()==MotionEvent.ACTION_MOVE){pipX=Math.max(0,Math.min(root.getWidth()-v.getWidth(),Math.round(e.getRawX()-x)));pipY=Math.max(dp(80),Math.min(root.getHeight()-v.getHeight()-dp(150),Math.round(e.getRawY()-y)));v.setX(pipX);v.setY(pipY);return true;}return true;}};phoneView.setOnTouchListener(drag);image.setOnTouchListener(drag);
-  bar=new LinearLayout(this);bar.setOrientation(1);bar.setBackground(pill(0xb5101925));bar.setPadding(dp(6),dp(3),dp(6),dp(3));root.addView(bar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
-  status=new TextView(this);status.setTextColor(-1);status.setText(simulation()?targetLabel()+tr("Press Connect","Нажмите Подключить"):tr("Connect to car Wi-Fi first","Подключитесь к Wi-Fi машинки"));bar.addView(status);
-  LinearLayout buttons=new LinearLayout(this);bar.addView(buttons);connectButton=button(buttons,tr("Connect","Подключить"),()->{if(wanted){if(wifiRequestFailed)connect();else disconnect();}else connect();});armButton=button(buttons,tr("Arm","Старт"),()->{if(armed||armPending){disarm();return;}Session s=session;if(s!=null&&mode!=1&&armButton.isEnabled()){disarm();
+  image=new ImageView(this);int scale=prefs.getInt("scale",0);image.setScaleType(scale==0?ImageView.ScaleType.CENTER_CROP:scale==1?ImageView.ScaleType.FIT_CENTER:ImageView.ScaleType.FIT_XY);root.addView(image,new FrameLayout.LayoutParams(-1,-1));phoneView=new TextureView(this);root.addView(phoneView,new FrameLayout.LayoutParams(dp(160),dp(100)));phoneView.setVisibility(View.GONE);phoneCamera=new PhoneCamera(this,phoneView);View.OnTouchListener drag=new View.OnTouchListener(){float x,y;public boolean onTouch(View v,MotionEvent e){if(!((dualMode==1&&v==phoneView)||(dualMode==3&&v==image)))return false;if(e.getActionMasked()==MotionEvent.ACTION_DOWN){x=e.getRawX()-v.getX();y=e.getRawY()-v.getY();return true;}if(e.getActionMasked()==MotionEvent.ACTION_MOVE){pipX=Math.max(0,Math.min(root.getWidth()-v.getWidth(),Math.round(e.getRawX()-x)));pipY=Math.max(dp(64),Math.min(root.getHeight()-v.getHeight()-dp(150),Math.round(e.getRawY()-y)));v.setX(pipX);v.setY(pipY);return true;}return true;}};phoneView.setOnTouchListener(drag);image.setOnTouchListener(drag);
+  bar=new LinearLayout(this);bar.setOrientation(LinearLayout.HORIZONTAL);bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(6),dp(4),dp(6),dp(4));root.addView(bar,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+  LinearLayout buttons=new LinearLayout(this);buttons.setGravity(Gravity.CENTER_VERTICAL);bar.addView(buttons,new LinearLayout.LayoutParams(-2,-2));
+  connectButton=toolbarButton(buttons,tr("Connect","Подключить"),100,()->{if(wanted){if(wifiRequestFailed)connect();else disconnect();}else connect();});armButton=toolbarButton(buttons,tr("START","СТАРТ"),78,()->{if(armed||armPending){disarm();return;}Session s=session;if(s!=null&&mode!=1&&armButton.isEnabled()){disarm();
         armPending=true;updateButtons();final long epoch=armEpoch.get();
         worker.execute(()->{
             if(session!=s||!videoConfirmed||!active||!wanted||mode==1||!focused||epoch!=armEpoch.get()){if(epoch==armEpoch.get())disarm();return;}
@@ -278,19 +330,25 @@ public class MainActivity extends Activity {
             s.driveAxes(0,0);
             try { armed=new org.json.JSONObject(s.statsJSON()).optBoolean("Armed"); } catch(org.json.JSONException e) { s.arm(false); armed=false; }
             armPending=false;ui.post(this::updateButtons);Log.i("LHCar", "ARM requested: "+s.statsJSON());
-        });}});speedButton=button(buttons,tr("Slow","Медленно"),this::toggleSpeedMode);button(buttons,"FPV",()->changeMode(1));button(buttons,tr("Pad","Геймпад"),()->changeMode(mode==2?0:2));button(buttons,"⚙",this::settings);
-  LinearLayout media=new LinearLayout(this);mediaPanel=media;media.setGravity(Gravity.CENTER);FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(dp(200),dp(52),Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);mp.bottomMargin=dp(12);root.addView(media,mp);
-  photoButton=button(media,"",()->{if(videoConfirmed&&latestJpeg!=null){capture.photo(latestJpeg);if(dualMode!=0&&phoneView.isAvailable()){Bitmap phoneBitmap=phoneView.getBitmap(640,480);if(phoneBitmap!=null)phoneCapture.photoBitmap(phoneBitmap);}}});photoButton.setCompoundDrawablesWithIntrinsicBounds(0,android.R.drawable.ic_menu_camera,0,0);photoButton.setContentDescription("Photo");
-  recButton=button(media,"",()->{if(capture.recording()||phoneCapture.recording())stopRecording();else if(videoConfirmed&&latestJpeg!=null){capture.start();if(dualMode!=0&&recordLayout==1)phoneCapture.start();}updateRec();});updateRec();
-  dualButton=button(media,"",this::dualDialog);dualButton.setCompoundDrawablesWithIntrinsicBounds(0,android.R.drawable.ic_menu_slideshow,0,0);dualButton.setContentDescription("Dual Camera");dualButton.setAlpha(.7f);
+        });}});
+  armButton.setBackground(pill(0xd024493b));
+  speedButton=toolbarButton(buttons,tr("Slow","Медленно"),86,this::toggleSpeedMode);
+  status=new TextView(this);status.setTextColor(0xffe6eef7);status.setTextSize(12);status.setGravity(Gravity.CENTER);status.setSingleLine(true);status.setEllipsize(android.text.TextUtils.TruncateAt.END);status.setPadding(dp(8),0,dp(8),0);status.setBackground(pill(0x80101925));status.setText(targetLabel()+"SAFE");FrameLayout stateSlot=new FrameLayout(this);LinearLayout.LayoutParams stateParams=new LinearLayout.LayoutParams(0,dp(40),1);stateParams.setMargins(dp(4),0,dp(4),0);bar.addView(stateSlot,stateParams);stateSlot.addView(status,new FrameLayout.LayoutParams(-2,dp(30),Gravity.CENTER));
+  LinearLayout actions=new LinearLayout(this);actions.setGravity(Gravity.CENTER_VERTICAL);bar.addView(actions,new LinearLayout.LayoutParams(-2,-2));
+  iconButton(actions,R.drawable.ic_expand,tr("Full-screen FPV","Полноэкранный FPV"),()->changeMode(1));
+  moreButton=iconButton(actions,R.drawable.ic_more,tr("More: gamepad, diagnostics, settings","Ещё: геймпад, диагностика, настройки"),this::showMore);
+  LinearLayout media=new LinearLayout(this);mediaPanel=media;media.setGravity(Gravity.CENTER);FrameLayout.LayoutParams mp=new FrameLayout.LayoutParams(-2,-2,Gravity.BOTTOM|Gravity.CENTER_HORIZONTAL);mp.bottomMargin=dp(8);root.addView(media,mp);
+  photoButton=iconButton(media,R.drawable.ic_capture_photo,tr("Photo","Фото"),()->{if(videoConfirmed&&latestJpeg!=null){capture.photo(latestJpeg);if(dualMode!=0&&phoneView.isAvailable()){Bitmap phoneBitmap=phoneView.getBitmap(640,480);if(phoneBitmap!=null)phoneCapture.photoBitmap(phoneBitmap);}}});
+  recButton=iconButton(media,R.drawable.ic_capture_video,tr("Record video","Записать видео"),()->{if(capture.recording()||phoneCapture.recording())stopRecording();else if(videoConfirmed&&latestJpeg!=null){capture.start();if(dualMode!=0&&recordLayout==1)phoneCapture.start();}updateRec();});updateRec();
+  dualButton=iconButton(media,R.drawable.ic_dual_camera,tr("Dual camera","Две камеры"),this::dualDialog);dualButton.setAlpha(.7f);
 
   controls=new LinearLayout(this);controls.setMotionEventSplittingEnabled(true);controls.setAlpha(prefs.getFloat("opacity",.75f));root.addView(controls,new FrameLayout.LayoutParams(-1,dp(150),Gravity.BOTTOM));
   steerStick=new AxisStick(this,true,v->steering=armed?v:0);gasStick=new AxisStick(this,false,v->throttle=armed?v:0);controls.addView(steerStick,new LinearLayout.LayoutParams(dp(150),-1));controls.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));controls.addView(gasStick,new LinearLayout.LayoutParams(dp(150),-1));
-  compactTelemetry=prefs.getBoolean("compactTelemetry",true);lowLatency=prefs.getBoolean("lowLatency",false);telemetryEnabled=prefs.getBoolean("telemetry",true);telemetryView=new TextView(this);telemetryView.setTextColor(-1);telemetryView.setTextSize(12);telemetryView.setTypeface(android.graphics.Typeface.MONOSPACE);telemetryView.setBackgroundColor(0x99000000);telemetryView.setPadding(dp(6),dp(4),dp(6),dp(4));FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);tp.topMargin=dp(100);root.addView(telemetryView,tp);telemetryView.setVisibility(telemetryEnabled?View.VISIBLE:View.GONE);
+  compactTelemetry=prefs.getBoolean("compactTelemetry",true);lowLatency=prefs.getBoolean("lowLatency",false);telemetryEnabled=prefs.getBoolean("telemetry",false);telemetryView=new TextView(this);telemetryView.setTextColor(-1);telemetryView.setTextSize(12);telemetryView.setTypeface(android.graphics.Typeface.MONOSPACE);telemetryView.setBackground(pill(0xb5101925));telemetryView.setPadding(dp(6),dp(4),dp(6),dp(4));FrameLayout.LayoutParams tp=new FrameLayout.LayoutParams(-2,-2,Gravity.TOP|Gravity.LEFT);tp.topMargin=dp(60);tp.leftMargin=dp(8);root.addView(telemetryView,tp);telemetryView.setVisibility(telemetryEnabled?View.VISIBLE:View.GONE);
   connectionOverlay=new TextView(this);connectionOverlay.setTextColor(-1);connectionOverlay.setTextSize(20);connectionOverlay.setGravity(Gravity.CENTER);connectionOverlay.setBackgroundColor(0xbb000000);root.addView(connectionOverlay,new FrameLayout.LayoutParams(-1,-1));overlay(tr("Not connected","Нет подключения"));
   // Keep the controls above the non-interactive stale-video overlay.
   bar.bringToFront();controls.bringToFront();media.bringToFront();telemetryView.bringToFront();armButton.setEnabled(false);
-  exit=new Button(this);exit.setText("⛶");exit.setAlpha(.65f);exit.setOnClickListener(v->changeMode(0));root.addView(exit,new FrameLayout.LayoutParams(dp(56),dp(48),Gravity.TOP|Gravity.RIGHT));exit.setVisibility(View.GONE);setContentView(root);root.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{if(r-l!=or-ol||bt-t!=ob-ot)layoutDual();});updateButtons();
+  exit=newImageButton(R.drawable.ic_collapse,tr("Exit full screen","Выйти из полноэкранного режима"),()->changeMode(0));FrameLayout.LayoutParams exitParams=new FrameLayout.LayoutParams(dp(48),dp(48),Gravity.TOP|Gravity.RIGHT);exitParams.topMargin=dp(4);exitParams.rightMargin=dp(6);root.addView(exit,exitParams);updateHudVisibility();setContentView(root);root.addOnLayoutChangeListener((v,l,t,r,bt,ol,ot,or,ob)->{if(r-l!=or-ol||bt-t!=ob-ot)layoutDual();});updateButtons();
   worker.scheduleWithFixedDelay(this::maintainConnection,0,500,TimeUnit.MILLISECONDS);
   worker.scheduleAtFixedRate(()->{try{Session s=session;if(s==null||!active||!armed){actualSteering=actualThrottle=0;return;}if(mode==1)return;if(!new org.json.JSONObject(s.statsJSON()).optBoolean("Armed")){disarm();return;}if(mode==2&&(gamepadId<0||android.os.SystemClock.elapsedRealtime()-gamepadEvent>250)){disarm();return;}if(steering==0 && throttle==0){actualSteering=actualThrottle=0;}actualSteering=steering*steerMax;actualThrottle=rampGas(actualThrottle,gas(throttle));s.driveAxes(actualSteering,actualThrottle);}catch(Exception e){
         Log.e("LHCar", "SAFE: worker exception", e);
@@ -299,12 +357,48 @@ public class MainActivity extends Activity {
   videoWorker.scheduleWithFixedDelay(()->{try{Session s=session;if(s==null||!active)return;String json=s.statsJSON();org.json.JSONObject j=new org.json.JSONObject(json);long n=j.optLong("Frames");boolean a=j.optBoolean("Armed");Bitmap bitmap=null;if(n!=frames){frames=n;byte[] data=s.jpeg();if(data!=null){long start=System.nanoTime();bitmap=BitmapFactory.decodeByteArray(data,0,data.length);telemetry.decoded(System.nanoTime()-start,bitmap!=null);if(bitmap!=null&&session==s)latestJpeg=data;}}if(bitmap!=null){pendingBitmap.set(bitmap);recordFrame(bitmap);}if(appliedReset!=resetTelemetry.get()){appliedReset=resetTelemetry.get();telemetry.reset();}final String metrics=telemetry.sample(s,j,presented.get(),lowLatency);postLatest(()->{if(session!=s||!active)return;Bitmap frame=pendingBitmap.getAndSet(null);if(frame!=null){image.setImageBitmap(frame);presented.incrementAndGet();}long age=j.optLong("FrameAgeMs",-1);boolean fresh=n>0&&age>=0&&age<=500;
     if(fresh&&!videoConfirmed){videoConfirmed=true;Log.i("LHCar","Connected / SAFE: first video confirmed");}
     overlay(fresh?"":n==0?tr("Waiting for video…","Ожидание видео…"):tr("Video interrupted / SAFE","Видео прервано / SAFE"));
-    photoButton.setEnabled(fresh);recButton.setEnabled(fresh||capture.recording());if(!fresh&&(capture.recording()||phoneCapture.recording())){stopRecording();updateRec();}samplePhone();if(!capture.recording()&&phoneCapture.recording())phoneCapture.stop();updateButtons();status.setTextColor(a?0xff65e6b1:0xffe6eef7);if(metrics!=null){telemetryView.setText(compactTelemetry?telemetry.compact():metrics);telemetryView.setTextColor(telemetry.qualityColor());}armButton.setEnabled(armed||armPending||a||(videoConfirmed&&wanted&&mode!=1&&j.optBoolean("ControlReady")&&j.optLong("FrameAgeMs",-1)>=0&&j.optLong("FrameAgeMs",-1)<=500));status.setText(targetLabel()+(!fresh?tr("Waiting for video | ","Ожидание видео | "):"")+"Frames: "+n+" | Lost: "+j.optLong("Dropped")+" | "+(mode==1?"FPV":a?(j.optBoolean("VideoBlocked")?"VIDEO STALE":"ARMED"):"SAFE")+" | "+(j.optString("ControlError","").isEmpty()?j.optString("Error",""):j.optString("ControlError","")));});}catch(Exception e){
+    photoButton.setEnabled(fresh);recButton.setEnabled(fresh||capture.recording());if(!fresh&&(capture.recording()||phoneCapture.recording())){stopRecording();updateRec();}samplePhone();if(!capture.recording()&&phoneCapture.recording())phoneCapture.stop();updateButtons();armButton.setEnabled(armed||armPending||a||(videoConfirmed&&wanted&&mode!=1&&j.optBoolean("ControlReady")&&j.optLong("FrameAgeMs",-1)>=0&&j.optLong("FrameAgeMs",-1)<=500));updateHudStatus(j,fresh,a,metrics);});}catch(Exception e){
         Log.e("LHCar", "SAFE: worker exception", e);
         disarm();
     }},0,10,TimeUnit.MILLISECONDS);
  }
- private Button button(LinearLayout row,String title,Runnable r){Button b=new Button(this);b.setText(title);b.setTextSize(12);b.setTextColor(0xffedf5ff);b.setAllCaps(false);b.setMinWidth(0);b.setMinimumWidth(0);b.setPadding(dp(4),0,dp(4),0);b.setBackground(pill(title.equals("STOP")?0xcc922f39:0xcc203247));b.setOnClickListener(v->r.run());LinearLayout.LayoutParams bp=new LinearLayout.LayoutParams(0,dp(44),1);bp.setMargins(dp(2),dp(2),dp(2),dp(2));row.addView(b,bp);return b;}
+ private String lastDiagnostic="";
+ private void updateHudStatus(org.json.JSONObject j,boolean fresh,boolean a,String metrics){
+    boolean blocked=j.optBoolean("VideoBlocked");
+    String error=j.optString("ControlError","");
+    if(error.isEmpty())error=j.optString("Error","");
+    String state=mode==1?"FPV":a?(blocked?"BLOCKED":"ARMED"):"SAFE";
+    String line=targetLabel()+state+(mode==2?" · PAD":"")+
+        (!fresh?" · "+tr("No video","Нет видео"):!error.isEmpty()?" · "+tr("Error","Ошибка"):" · "+telemetry.fps());
+    if(!line.contentEquals(status.getText()))status.setText(line);
+    int color=!fresh||blocked||!error.isEmpty()?0xffffd166:a?0xff65e6b1:0xffe6eef7;
+    if(status.getCurrentTextColor()!=color)status.setTextColor(color);
+    if(metrics!=null)lastDiagnostic=metrics;
+    if(telemetryEnabled){
+        String details=(compactTelemetry?telemetry.compact():lastDiagnostic)+"\nFrames: "+j.optLong("Frames")+" | Lost: "+j.optLong("Dropped")+(error.isEmpty()?"":"\n"+error);
+        if(!details.contentEquals(telemetryView.getText()))telemetryView.setText(details);
+        telemetryView.setTextColor(telemetry.qualityColor());
+    }
+ }
+ private Button toolbarButton(LinearLayout row,String title,int width,Runnable action){
+    Button view=new Button(this);
+    view.setText(title);view.setTextSize(12);view.setTextColor(0xffedf5ff);view.setAllCaps(false);view.setSingleLine(true);
+    view.setMinWidth(0);view.setMinimumWidth(0);view.setPadding(dp(4),0,dp(4),0);
+    view.setBackground(pill(0xb51b2938));view.setOnClickListener(v->action.run());
+    LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(width),dp(48));params.setMargins(dp(2),0,dp(2),0);row.addView(view,params);
+    return view;
+ }
+ private ImageButton newImageButton(int drawable,String description,Runnable action){
+    ImageButton view=new ImageButton(this);
+    view.setImageResource(drawable);view.setScaleType(ImageView.ScaleType.CENTER_INSIDE);view.setPadding(dp(12),dp(12),dp(12),dp(12));
+    view.setBackground(pill(0xb51b2938));view.setOnClickListener(v->action.run());describe(view,description);
+    return view;
+ }
+ private ImageButton iconButton(LinearLayout row,int drawable,String description,Runnable action){
+    ImageButton view=newImageButton(drawable,description,action);
+    LinearLayout.LayoutParams params=new LinearLayout.LayoutParams(dp(48),dp(48));params.setMargins(dp(2),0,dp(2),0);row.addView(view,params);
+    return view;
+ }
  private void disarm(){
         armEpoch.incrementAndGet();armPending=false;
         if(armed){
