@@ -27,3 +27,6 @@ func (s *Session) StartVideoOnly(host, source string) error { return s.c.StartVi
 func (s *Session) StartOnNetwork(host, source string, videoOnly bool, handle int64) error {
 	return s.c.StartOnNetwork(host, source, videoOnly, handle)
 }
+
+// SetSpeedMode selects slow (false) or fast (true); changing mode disarms.
+func (s *Session) SetSpeedMode(fast bool) { s.c.SetSpeedMode(fast) }

@@ -14,7 +14,13 @@ import (
 
 var initPackets = []string{"00", "cc5a0105020107", "cc5a0205020104", "cc5a0305020105"}
 
+// Packet returns a command in the default (slow) speed mode.
 func Packet(direction string) []byte {
+	return PacketWithSpeedMode(direction, false)
+}
+
+// PacketWithSpeedMode encodes the hardware speed flag; axes are unchanged.
+func PacketWithSpeedMode(direction string, fast bool) []byte {
 	p := []byte{0x7d, 0x9b, 0x9b, 0x9b, 0x1b, 0x1b, 0, 0x82}
 	switch direction {
 	case "forward":
@@ -26,16 +32,31 @@ func Packet(direction string) []byte {
 	case "right":
 		p[1] = 0xe0
 	}
+	setSpeedFlag(p, fast)
+	return p
+}
+
+// setSpeedFlag sets wire byte 4 and recomputes the checksum.
+func setSpeedFlag(p []byte, fast bool) {
+	p[4] = 0x1b
+	if fast {
+		p[4] = 0x1a
+	}
+	p[6] = 0
 	for _, b := range p[1:6] {
 		p[6] ^= b
 	}
-	return p
 }
 
 // AxesPacket maps normalized axes to the observed wire endpoints.
 // Intermediate values and simultaneous axes are experimental on hardware.
 func AxesPacket(steering, throttle float64) []byte {
-	p := Packet("neutral")
+	return AxesPacketWithSpeedMode(steering, throttle, false)
+}
+
+// AxesPacketWithSpeedMode maps axes as usual and sets the hardware speed flag.
+func AxesPacketWithSpeedMode(steering, throttle float64, fast bool) []byte {
+	p := PacketWithSpeedMode("neutral", fast)
 	axis := func(v float64, low, high int) byte {
 		if math.IsNaN(v) || math.IsInf(v, 0) {
 			v = 0
@@ -49,10 +70,7 @@ func AxesPacket(steering, throttle float64) []byte {
 	}
 	p[1] = axis(steering, 0x08, 0xfb)
 	p[2] = axis(throttle, 0x49, 0xf9)
-	p[6] = 0
-	for _, b := range p[1:6] {
-		p[6] ^= b
-	}
+	setSpeedFlag(p, fast)
 	return p
 }
 
@@ -196,6 +214,9 @@ func (a *Assembler) Push(p []byte) []byte {
 }
 
 type Stats struct {
+	// FastMode is the requested wire mode, not feedback from the car.
+	FastMode bool
+
 	ControlError, LastControlError         string
 	ControlErrors                          uint64
 	LastControlSuccess, LastControlFailure time.Time
@@ -287,6 +308,37 @@ func (c *Client) Arm(on bool) {
 		c.deadline = time.Now().Add(250 * time.Millisecond)
 	}
 }
+
+// SetSpeedMode changes the hardware speed flag. A change disarms control,
+// clears pending motion and requires a fresh Arm(true). The same mode is a
+// no-op. Slow is the default for a new Client; selection survives Start/Stop.
+func (c *Client) SetSpeedMode(fast bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.stats.FastMode == fast {
+		return
+	}
+	c.stats.FastMode = fast
+	c.stats.Armed = false
+	c.stats.VideoBlocked = false
+	c.direction = "neutral"
+	c.analog = false
+	c.steering, c.throttle = 0, 0
+	c.deadline = time.Time{}
+}
+
+// controlPacket must be called with mu held.
+func (c *Client) controlPacket(now time.Time) []byte {
+	c.gate(now)
+	if !c.stats.Armed || c.stats.VideoBlocked || !now.Before(c.deadline) {
+		return PacketWithSpeedMode("neutral", c.stats.FastMode)
+	}
+	if c.analog {
+		return AxesPacketWithSpeedMode(c.steering, c.throttle, c.stats.FastMode)
+	}
+	return PacketWithSpeedMode(c.direction, c.stats.FastMode)
+}
+
 func (c *Client) Drive(d string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -368,7 +420,7 @@ func (c *Client) start(host, source string, videoOnly bool, handle int64) error 
 	c.done = make(chan struct{})
 	c.running = true
 	c.videoOnly = videoOnly
-	c.stats = Stats{}
+	c.stats = Stats{FastMode: c.stats.FastMode}
 	if bufferErr != nil {
 		c.stats.BufferError = bufferErr.Error()
 	}
@@ -377,6 +429,7 @@ func (c *Client) start(host, source string, videoOnly bool, handle int64) error 
 	c.direction = "neutral"
 	c.analog = false
 	c.steering, c.throttle = 0, 0
+	c.deadline = time.Time{}
 	go c.run(ctx, ctrl, video, c.done)
 	return nil
 }
@@ -403,7 +456,9 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 		}
 		for i := 0; i < 5; i++ {
 			ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
-			ctrl.Write(Packet("neutral"))
+			c.mu.Lock()
+			ctrl.Write(PacketWithSpeedMode("neutral", c.stats.FastMode))
+			c.mu.Unlock()
 			time.Sleep(70 * time.Millisecond)
 		}
 	}()
@@ -428,15 +483,7 @@ func (c *Client) run(ctx context.Context, ctrl, video *net.UDPConn, done chan st
 					return
 				case <-t.C:
 					c.mu.Lock()
-					d := c.direction
-					packet := Packet(d)
-					if c.analog {
-						packet = AxesPacket(c.steering, c.throttle)
-					}
-					c.gate(time.Now())
-					if !c.stats.Armed || c.stats.VideoBlocked || time.Now().After(c.deadline) {
-						packet = Packet("neutral")
-					}
+					packet := c.controlPacket(time.Now())
 
 					ctrl.SetWriteDeadline(time.Now().Add(50 * time.Millisecond))
 					_, e := ctrl.Write(packet)

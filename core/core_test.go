@@ -135,3 +135,82 @@ func TestArmRequiresControlReady(t *testing.T) {
 		t.Fatal("ready session rejected")
 	}
 }
+
+func TestHardwareSpeedPackets(t *testing.T) {
+	for _, tt := range []struct {
+		fast    bool
+		neutral string
+		move    string
+	}{
+		{false, "7d9b9b9b1b1b9b82", "7d9bd29b1b1bd282"},
+		{true, "7d9b9b9b1a1b9a82", "7d9bd29b1a1bd382"},
+	} {
+		if got := hex.EncodeToString(PacketWithSpeedMode("neutral", tt.fast)); got != tt.neutral {
+			t.Fatalf("neutral fast=%v: got %s want %s", tt.fast, got, tt.neutral)
+		}
+		if got := hex.EncodeToString(AxesPacketWithSpeedMode(0, .6, tt.fast)); got != tt.move {
+			t.Fatalf("throttle fast=%v: got %s want %s", tt.fast, got, tt.move)
+		}
+		for _, direction := range []string{"neutral", "forward", "backward", "left", "right"} {
+			p := PacketWithSpeedMode(direction, tt.fast)
+			slow := Packet(direction)
+			if !bytes.Equal(p[:4], slow[:4]) || p[5] != slow[5] || p[7] != slow[7] {
+				t.Fatalf("mode changed axes or framing: %x", p)
+			}
+			if p[6] != p[1]^p[2]^p[3]^p[4]^p[5] {
+				t.Fatalf("checksum: %x", p)
+			}
+		}
+	}
+}
+
+func TestSpeedModeSafety(t *testing.T) {
+	c := New()
+	if c.Statistics().FastMode {
+		t.Fatal("new Client must default to Slow")
+	}
+	c.running = true
+	c.stats.ControlReady = true
+	c.stats.LastFrame = time.Now()
+	c.Arm(true)
+	c.DriveAxes(.5, .6)
+	c.SetSpeedMode(true)
+	if !c.Statistics().FastMode || c.stats.Armed || c.analog || c.throttle != 0 || c.steering != 0 || !c.deadline.IsZero() {
+		t.Fatal("mode switch must clear pending motion and disarm")
+	}
+	c.Drive("forward")
+	if got := c.controlPacket(time.Now()); !bytes.Equal(got, PacketWithSpeedMode("neutral", true)) {
+		t.Fatalf("disarmed: %x", got)
+	}
+	c.Arm(true)
+	c.Drive("forward")
+	c.SetSpeedMode(true) // same mode is idempotent
+	if got := c.controlPacket(time.Now()); !bytes.Equal(got, PacketWithSpeedMode("forward", true)) {
+		t.Fatalf("armed fast: %x", got)
+	}
+	c.deadline = time.Now().Add(-time.Millisecond)
+	if got := c.controlPacket(time.Now()); !bytes.Equal(got, PacketWithSpeedMode("neutral", true)) {
+		t.Fatalf("expired command: %x", got)
+	}
+	c.stats.LastFrame = time.Now().Add(-time.Second)
+	c.deadline = time.Now().Add(time.Second)
+	if got := c.controlPacket(time.Now()); !bytes.Equal(got, PacketWithSpeedMode("neutral", true)) || !c.stats.VideoBlocked {
+		t.Fatalf("stale video did not block motion: %x", got)
+	}
+	c.stats.LastFrame = time.Now().Add(-3 * time.Second)
+	c.controlPacket(time.Now())
+	if c.stats.Armed {
+		t.Fatal("video watchdog must still disarm")
+	}
+	c.stats.LastFrame = time.Now()
+	c.Arm(true)
+	c.DriveAxes(0, .6)
+	if got := c.controlPacket(time.Now()); !bytes.Equal(got, AxesPacketWithSpeedMode(0, .6, true)) {
+		t.Fatalf("armed analog fast: %x", got)
+	}
+	c.SetSpeedMode(false)
+	if c.stats.Armed || c.Statistics().FastMode ||
+		!bytes.Equal(c.controlPacket(time.Now()), Packet("neutral")) {
+		t.Fatal("returning to Slow must also disarm")
+	}
+}

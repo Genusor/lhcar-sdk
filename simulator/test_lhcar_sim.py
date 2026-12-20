@@ -55,6 +55,20 @@ class ProtocolTests(unittest.TestCase):
         self.assertIsNone(decode_control(b"\x7d"+b"\x00"*7))
         self.assertAlmostEqual(decode_control(encode_control(.52,-.65))[1],-.65,delta=.01)
 
+    def test_speed_mode_packets(self):
+        for fast, neutral, moving in [
+            (False, "7d9b9b9b1b1b9b82", "7d9bd29b1b1bd282"),
+            (True, "7d9b9b9b1a1b9a82", "7d9bd29b1a1bd382"),
+        ]:
+            self.assertEqual(encode_control(0,0,fast),bytes.fromhex(neutral))
+            self.assertEqual(encode_control(0,.6,fast),bytes.fromhex(moving))
+            self.assertEqual(decode_control(bytes.fromhex(neutral)),(0,0))
+            self.assertAlmostEqual(decode_control(bytes.fromhex(moving))[1],73/121)
+        bad=bytearray(encode_control(0,.6))
+        bad[4]=0x19
+        bad[6]^=0x1b^0x19
+        self.assertIsNone(decode_control(bad))
+
     def test_fragment_reassembly(self):
         jpg=render(Car())
         packets=list(fragments(jpg,255))
@@ -94,7 +108,7 @@ class ProtocolTests(unittest.TestCase):
                 im=Image.open(io.BytesIO(result[:-5]));im.load()
                 self.assertEqual(im.size,(640,480))
                 for _ in range(12):
-                    ctrl.send(encode_control(0,.8));time.sleep(.07)
+                    ctrl.send(encode_control(0,.8,fast=True));time.sleep(.07)
                 self.assertGreater(sim.state()["car"]["speed"],.1)
                 time.sleep(2)
                 self.assertEqual(sim.state()["controller"],"none")

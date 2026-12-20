@@ -147,7 +147,9 @@ class Car:
         self.collision = collision
 
 def decode_control(p):
-    if len(p) != 8 or p[0] != 0x7d or p[3:6] != b"\x9b\x1b\x1b" or p[7] != 0x82:
+    # Both verified speed flags are accepted. Dynamics remain uncalibrated
+    # for the speed-mode difference.
+    if len(p) != 8 or p[0] != 0x7d or p[3] != 0x9b or p[4] not in (0x1b, 0x1a) or p[5] != 0x1b or p[7] != 0x82:
         return None
     xor = 0
     for v in p[1:6]:
@@ -159,10 +161,10 @@ def decode_control(p):
         return clamp(d/(high-128 if d >= 0 else 128-low), -1, 1)
     return axis(p[1], 0x08, 0xfb), axis(p[2], 0x49, 0xf9)
 
-def encode_control(steer, throttle):
+def encode_control(steer, throttle, fast=False):
     def axis(v, low, high):
         return round(128 + clamp(v, -1, 1)*(high-128 if v >= 0 else 128-low)) ^ 0x1b
-    p = bytearray((0x7d, axis(steer, 8, 251), axis(throttle, 73, 249), 155, 27, 27, 0, 130))
+    p = bytearray((0x7d, axis(steer, 8, 251), axis(throttle, 73, 249), 155, 26 if fast else 27, 27, 0, 130))
     for v in p[1:6]:
         p[6] ^= v
     return bytes(p)
