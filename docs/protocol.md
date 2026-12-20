@@ -1,12 +1,12 @@
 # BK protocol notes
 Observed on LHcar-H5175F, 192.168.18.1. UDP control 7080, video 7070. Initialization datagrams: `00`, `cc5a0105020107`, `cc5a0205020104`, `cc5a0305020105`. Video start `203601`, stop `2037`.
 
-Control packet: 7D, steering, throttle, 9B, speed mode, 1B, XOR of bytes 1..5 (zero-based), 82. Neutral axes 9B; steering left 13, right E0; throttle forward E2, backward 52. Send every 70 ms. Only individual directions confirmed.
+Control packet: 7D, steering, throttle, 9B, speed mode, 1B, XOR of bytes 1..5 (zero-based), 82. Neutral axes 9B; steering left 13, right E0; throttle forward E2, backward 52. Send every 70 ms. Individual directions and variable forward/reverse throttle were confirmed on the tested car. Steering response is mechanically limited; intermediate and combined axes are not calibrated across models.
 
-Video datagram: frame ID (u8), final flag (u8), fragment index (u16 little endian, starts at 1), payload. For nonempty payload XOR byte at payload offset `((3 << (fragmentIndexLowByte % 16)) + 27) % payloadLength` with 27. Concatenate ordered fragments; trim after JPEG EOI. Observed 640x480 at 20 FPS. Key derivation not established. Trailer is not JPEG data. UDP losses may invalidate frames; completely missing frames are not counted by current assembler.
+Video datagram: frame ID (u8), final flag (u8), fragment index (u16 little endian, starts at 1), payload. For nonempty payload XOR byte at payload offset `((3 << (fragmentIndexLowByte % 16)) + 27) % payloadLength` with 27. Concatenate ordered fragments; trim after JPEG EOI. Observed 640x480 at 20 FPS. Key derivation not established. Trailer is not JPEG data. UDP losses may invalidate frames; the SDK records incomplete frames and missing fragments, and tracks skipped frame IDs separately.
 
 ### Experimental analog axes
-Interpolate decoded steering between 0x08, 0x80, 0xfb and throttle between 0x49, 0x80, 0xf9, then XOR each with 0x1b. Recompute XOR checksum over wire bytes 1 through 5. Endpoints match verified commands; intermediate and combined values are hypotheses pending hardware tests.
+Interpolate decoded steering between 0x08, 0x80, 0xfb and throttle between 0x49, 0x80, 0xf9, then XOR each with 0x1b. Recompute XOR checksum over wire bytes 1 through 5. Endpoints match verified commands. Variable throttle was observed on hardware; the exact transfer function, steering limits and simultaneous-axis behavior are not fully calibrated. The tested unit needed approximately 40% stick input to start moving.
 
 ### Hardware speed modes (v0.6.4)
 
